@@ -238,6 +238,153 @@ describe('@merge-cafe/github mocked API integration', () => {
     expect(activity.achievements.some((a) => a.id === 'github_anniversary')).toBe(true);
   });
 
+  it('does not treat organizations, stars, or stale events as visitors or achievements', async () => {
+    const now = new Date('2026-12-24T12:00:00Z');
+    const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/users/devuser')) {
+        return new Response(
+          JSON.stringify({
+            login: 'devuser',
+            id: 1001,
+            created_at: '2022-01-01T00:00:00Z',
+            public_repos: 2,
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('/users/devuser/repos')) {
+        return new Response(
+          JSON.stringify([
+            {
+              name: 'old-repo',
+              full_name: 'devuser/old-repo',
+              fork: false,
+              stargazers_count: 5,
+              language: 'Go',
+              owner: { login: 'devuser' },
+              // Last pushed 20 days ago -> historical contributor should NOT trigger COLLABORATING
+              pushed_at: '2026-12-04T00:00:00Z',
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (url.includes('/events/public')) {
+        return new Response(
+          JSON.stringify([
+            // Starring someone else's repo must NOT unlock first_external_pr
+            {
+              type: 'WatchEvent',
+              created_at: '2026-12-23T12:00:00Z',
+              repo: { name: 'coolorg/awesome' },
+              payload: { action: 'started' },
+            },
+            // Opening a PR against an organization must NOT turn the org into a visitor
+            {
+              type: 'PullRequestEvent',
+              created_at: '2026-12-23T10:00:00Z',
+              repo: { name: 'kubernetes/kubernetes' },
+              payload: {
+                action: 'opened',
+                pull_request: {
+                  number: 99,
+                  merged: false,
+                  user: { login: 'devuser', type: 'User' },
+                },
+              },
+            },
+            // Push 10 days ago must NOT count as active 24h commits
+            {
+              type: 'PushEvent',
+              created_at: '2026-12-14T10:00:00Z',
+              repo: { name: 'devuser/old-repo' },
+              payload: { commits: [{ sha: 'abc' }] },
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (url.includes('/contributors')) {
+        return new Response(
+          JSON.stringify([
+            { login: 'old-friend', id: 555, type: 'User', contributions: 3 },
+            { login: 'some-org', id: 666, type: 'Organization', contributions: 1 },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (url.includes('/releases')) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    const activity = await fetchGitHubActivity({
+      username: 'devuser',
+      fetchImpl: mockFetch as unknown as typeof fetch,
+      now,
+    });
+
+    expect(activity.collaborators).toEqual([]);
+    expect(activity.recentCommits).toBe(0);
+    expect(activity.activityState).toBe('QUIET');
+    // WatchEvent should NOT unlock multi_org_contributor; only genuine PR to kubernetes counts
+    expect(activity.organizationsContributed).toBe(1);
+    expect(activity.achievements.some((a) => a.id === 'multi_org_contributor')).toBe(false);
+    // Historical contributor still unlocks permanent memory without becoming a live visitor
+    expect(activity.achievements.some((a) => a.id === 'first_contributor')).toBe(true);
+  });
+
+  it('does not unlock first_external_pr from WatchEvent alone', async () => {
+    const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/users/staronly')) {
+        return new Response(
+          JSON.stringify({
+            login: 'staronly',
+            id: 2002,
+            created_at: '2023-05-01T00:00:00Z',
+            public_repos: 0,
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('/repos')) return new Response(JSON.stringify([]), { status: 200 });
+      if (url.includes('/events/public')) {
+        return new Response(
+          JSON.stringify([
+            {
+              type: 'WatchEvent',
+              created_at: '2026-12-23T12:00:00Z',
+              repo: { name: 'other/repo' },
+              payload: { action: 'started' },
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    const activity = await fetchGitHubActivity({
+      username: 'staronly',
+      fetchImpl: mockFetch as unknown as typeof fetch,
+      now: new Date('2026-12-24T12:00:00Z'),
+    });
+
+    expect(activity.externalContributions).toBe(0);
+    expect(activity.achievements.some((a) => a.id === 'first_external_pr')).toBe(false);
+    expect(activity.activityState).toBe('QUIET');
+  });
+
+  it('does not persist collaborators in state when persistCollaborators is false', () => {
+    const next = mergePersistentState(null, DEMO_FIXTURES.collaborators, undefined, {
+      persistCollaborators: false,
+    });
+    expect(next.frequentCollaborators).toEqual({});
+  });
+
   it('surfaces rate-limit errors explicitly', async () => {
     const rateLimitedFetch = vi.fn(
       async () =>

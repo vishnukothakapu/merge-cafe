@@ -20,15 +20,19 @@ export async function loadPersistentState(filePath: string): Promise<PersistentS
 export function mergePersistentState(
   previous: PersistentState | null,
   activity: NormalizedActivity,
-  nowIso?: string
+  nowIso?: string,
+  options?: { persistCollaborators?: boolean }
 ): PersistentState {
   const timestamp = nowIso ?? activity.fetchedAt;
   const currentDay = timestamp.slice(0, 10);
   const prevDay = previous?.lastUpdated?.slice(0, 10);
-  const freq: Record<string, number> = { ...(previous?.frequentCollaborators ?? {}) };
+  const persistCollabs = options?.persistCollaborators ?? true;
+  const freq: Record<string, number> = persistCollabs
+    ? { ...(previous?.frequentCollaborators ?? {}) }
+    : {};
   // Deduplicate per-day so repeated 6-hour cron runs don't falsely inflate collaborator counts
   const isNewDay = !prevDay || prevDay !== currentDay;
-  if (isNewDay) {
+  if (persistCollabs && isNewDay) {
     for (const collab of activity.collaborators) {
       const key = collab.username.toLowerCase();
       freq[key] = (freq[key] ?? 0) + 1;

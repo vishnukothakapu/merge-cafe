@@ -6,6 +6,14 @@ import type {
   UnlockedAchievement,
 } from '@merge-cafe/core';
 
+export const ACTIVITY_WINDOWS = {
+  commitsHours: 24,
+  mergesHours: 48,
+  releasesHours: 72,
+  collaboratorsDays: 7,
+  baselineDays: 90,
+} as const;
+
 export interface ActivityClassificationInput {
   recentCommits: number;
   recentPullRequests: number;
@@ -17,10 +25,12 @@ export interface ActivityClassificationInput {
   todayActivityScore: number;
   previousDaysSinceActivity?: number;
   collaborators: readonly Collaborator[];
+  hasRecentCollaboration?: boolean;
 }
 
 /**
- * Classifies developer activity relative to their own personal baseline.
+ * Classifies developer activity relative to their own personal baseline
+ * using explicit recency windows (commits 24h, merges 48h, releases 72h, collabs 7d).
  * Never punishes quiet periods or compares developers against each other.
  */
 export function classifyActivityState(input: ActivityClassificationInput): ActivityState {
@@ -28,7 +38,9 @@ export function classifyActivityState(input: ActivityClassificationInput): Activ
     input.todayActivityScore > 0 ||
     input.recentCommits > 0 ||
     input.recentPullRequests > 0 ||
-    input.pullRequestReviews > 0;
+    input.pullRequestReviews > 0 ||
+    input.mergedPullRequests > 0 ||
+    input.recentReleases > 0;
 
   // Returning warmly after a gentle break (>= 7 days away)
   if (
@@ -39,13 +51,15 @@ export function classifyActivityState(input: ActivityClassificationInput): Activ
     return 'RETURNING';
   }
 
-  // Celebrating a merged PR or release
+  // Celebrating a merged PR (48h) or release (72h)
   if (input.recentReleases > 0 || input.mergedPullRequests > 0) {
     return 'CELEBRATING';
   }
 
-  // Collaborating with real people inside the café
+  // Collaborating only when there is genuinely recent human collaboration (7d window)
+  const collabActive = input.hasRecentCollaboration ?? input.collaborators.length > 0;
   if (
+    collabActive &&
     input.collaborators.length > 0 &&
     (input.pullRequestReviews > 0 || input.collaborators.some((c) => c.interactionCount >= 1))
   ) {
@@ -57,8 +71,8 @@ export function classifyActivityState(input: ActivityClassificationInput): Activ
     }
   }
 
-  // Quiet cozy day with no recent activity
-  if (!hasRecentWork && input.daysSinceLastActivity >= 2) {
+  // Quiet cozy day when no work happened in active recency windows
+  if (!hasRecentWork) {
     return 'QUIET';
   }
 
@@ -67,8 +81,7 @@ export function classifyActivityState(input: ActivityClassificationInput): Activ
 
   if (ratio >= 1.6) return 'BUSY';
   if (ratio >= 0.7) return 'FOCUSED';
-  if (hasRecentWork || input.todayActivityScore > 0) return 'LIGHT';
-  return 'QUIET';
+  return 'LIGHT';
 }
 
 export function calculatePersonalBaseline(dailyCounts: readonly number[], fallback = 2): number {

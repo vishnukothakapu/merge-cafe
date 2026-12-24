@@ -110,6 +110,9 @@ describe('@merge-cafe/core scene renderer', () => {
     });
     expect(staticRes.staticFallback).toBe(true);
     expect(staticRes.svg).not.toContain('@keyframes');
+    // Static mode renders at most ONE speech bubble to avoid overlap
+    const staticBubbles = (staticRes.svg.match(/class="visitor-bubble"/g) ?? []).length;
+    expect(staticBubbles).toBe(1);
   });
 
   it('respects maxVisitors, visitor exclusions, and XSS-safe escaping', () => {

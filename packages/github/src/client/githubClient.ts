@@ -6,6 +6,7 @@ import {
   type RawCollaboratorInteraction,
 } from '../collaborators/index.js';
 import {
+  ACTIVITY_WINDOWS,
   calculatePersonalBaseline,
   classifyActivityState,
   evaluateAchievements,
@@ -194,7 +195,7 @@ export async function fetchGitHubActivity(
     .slice(0, 6)
     .map(([lang]) => lang);
 
-  // 3. Public events (recent commits, PRs, reviews, issues, external orgs)
+  // 3. Public events with strict recency windows & real human collaborator extraction
   let recentCommits = 0;
   let recentPullRequests = 0;
   let mergedPullRequests = 0;
@@ -203,9 +204,14 @@ export async function fetchGitHubActivity(
   let issuesClosed = 0;
   let externalContributions = 0;
   let mostRecentEventMs = 0;
+  const nowMs = now.getTime();
   const orgSet = new Set<string>();
   const rawInteractions: RawCollaboratorInteraction[] = [];
   const dailyBuckets = new Map<string, number>();
+
+  const withinHours = (ts: number, hours: number) =>
+    !Number.isNaN(ts) && ts <= nowMs + 60_000 && (nowMs - ts) / (1000 * 60 * 60) <= hours;
+  const withinDays = (ts: number, days: number) => withinHours(ts, days * 24);
 
   try {
     const eventsRaw = await requestJson(
@@ -218,59 +224,124 @@ export async function fetchGitHubActivity(
         const ts = Date.parse(ev.created_at);
         if (!Number.isNaN(ts)) {
           if (ts > mostRecentEventMs) mostRecentEventMs = ts;
-          const dayKey = ev.created_at.slice(0, 10);
-          dailyBuckets.set(dayKey, (dailyBuckets.get(dayKey) ?? 0) + 1);
+          if (withinDays(ts, ACTIVITY_WINDOWS.baselineDays)) {
+            const dayKey = ev.created_at.slice(0, 10);
+            dailyBuckets.set(dayKey, (dailyBuckets.get(dayKey) ?? 0) + 1);
+          }
         }
 
         const repoFullName = ev.repo?.name ?? '';
         const [repoOwner = ''] = repoFullName.split('/');
-        const isExternal = repoOwner && repoOwner.toLowerCase() !== username.toLowerCase();
-        if (isExternal) {
-          externalContributions += 1;
-          orgSet.add(repoOwner.toLowerCase());
-        }
-
+        const isExternal = Boolean(repoOwner) && repoOwner.toLowerCase() !== username.toLowerCase();
         const payload = ev.payload ?? {};
+
         if (ev.type === 'PushEvent') {
           const commits = Array.isArray(payload.commits) ? payload.commits.length : 1;
-          recentCommits += commits;
+          if (withinHours(ts, ACTIVITY_WINDOWS.commitsHours)) {
+            recentCommits += commits;
+          }
+          if (isExternal) {
+            externalContributions += 1;
+            orgSet.add(repoOwner.toLowerCase());
+          }
         } else if (ev.type === 'PullRequestEvent') {
           const action = String(payload.action ?? '');
           const pr = payload.pull_request as Record<string, unknown> | undefined;
           const merged = Boolean(pr?.merged);
-          recentPullRequests += 1;
-          if (merged || action === 'closed') {
-            if (merged) mergedPullRequests += 1;
-          }
           const prNum = typeof pr?.number === 'number' ? `PR #${pr.number}` : undefined;
-          if (isExternal && repoOwner) {
-            rawInteractions.push({
-              username: repoOwner,
-              interactionType: merged ? 'merge' : 'collab',
-              occurredAt: ev.created_at,
-              referenceLabel: prNum,
-            });
+
+          if (isExternal && (action === 'opened' || merged)) {
+            externalContributions += 1;
+            orgSet.add(repoOwner.toLowerCase());
+          }
+          if (withinHours(ts, ACTIVITY_WINDOWS.commitsHours)) {
+            recentPullRequests += 1;
+          }
+          if (merged && withinHours(ts, ACTIVITY_WINDOWS.mergesHours)) {
+            mergedPullRequests += 1;
+          }
+
+          // Derive visitors ONLY from actual human users (never repo owners / orgs like kubernetes!)
+          if (withinDays(ts, ACTIVITY_WINDOWS.collaboratorsDays)) {
+            const mergedBy = pr?.merged_by as
+              { login?: string; id?: number; type?: string } | undefined;
+            if (merged && mergedBy?.login && !isBotAccount(mergedBy.login, mergedBy.type)) {
+              rawInteractions.push({
+                username: mergedBy.login,
+                id: mergedBy.id,
+                accountType: mergedBy.type,
+                interactionType: 'merge',
+                occurredAt: ev.created_at,
+                referenceLabel: prNum,
+              });
+            }
+            const prAuthor = pr?.user as { login?: string; id?: number; type?: string } | undefined;
+            if (
+              !isExternal &&
+              prAuthor?.login &&
+              prAuthor.login.toLowerCase() !== username.toLowerCase() &&
+              !isBotAccount(prAuthor.login, prAuthor.type)
+            ) {
+              rawInteractions.push({
+                username: prAuthor.login,
+                id: prAuthor.id,
+                accountType: prAuthor.type,
+                interactionType: merged ? 'merge' : 'collab',
+                occurredAt: ev.created_at,
+                referenceLabel: prNum,
+              });
+            }
           }
         } else if (ev.type === 'PullRequestReviewEvent') {
-          pullRequestReviews += 1;
-          const pr = payload.pull_request as Record<string, unknown> | undefined;
-          const prAuthor = pr?.user as { login?: string; id?: number; type?: string } | undefined;
-          const prNum = typeof pr?.number === 'number' ? `PR #${pr.number}` : undefined;
-          if (prAuthor?.login) {
-            rawInteractions.push({
-              username: prAuthor.login,
-              id: prAuthor.id,
-              accountType: prAuthor.type,
-              interactionType: 'review',
-              occurredAt: ev.created_at,
-              referenceLabel: prNum,
-            });
+          if (isExternal) {
+            externalContributions += 1;
+            orgSet.add(repoOwner.toLowerCase());
+          }
+          if (withinDays(ts, ACTIVITY_WINDOWS.collaboratorsDays)) {
+            pullRequestReviews += 1;
+            const pr = payload.pull_request as Record<string, unknown> | undefined;
+            const prAuthor = pr?.user as { login?: string; id?: number; type?: string } | undefined;
+            const review = payload.review as Record<string, unknown> | undefined;
+            const reviewer = review?.user as
+              { login?: string; id?: number; type?: string } | undefined;
+            const prNum = typeof pr?.number === 'number' ? `PR #${pr.number}` : undefined;
+            if (
+              prAuthor?.login &&
+              prAuthor.login.toLowerCase() !== username.toLowerCase() &&
+              !isBotAccount(prAuthor.login, prAuthor.type)
+            ) {
+              rawInteractions.push({
+                username: prAuthor.login,
+                id: prAuthor.id,
+                accountType: prAuthor.type,
+                interactionType: 'review',
+                occurredAt: ev.created_at,
+                referenceLabel: prNum,
+              });
+            }
+            if (
+              reviewer?.login &&
+              reviewer.login.toLowerCase() !== username.toLowerCase() &&
+              !isBotAccount(reviewer.login, reviewer.type)
+            ) {
+              rawInteractions.push({
+                username: reviewer.login,
+                id: reviewer.id,
+                accountType: reviewer.type,
+                interactionType: 'review',
+                occurredAt: ev.created_at,
+                referenceLabel: prNum,
+              });
+            }
           }
         } else if (ev.type === 'IssuesEvent') {
           const action = String(payload.action ?? '');
-          if (action === 'opened') issuesOpened += 1;
-          if (action === 'closed') issuesClosed += 1;
+          if (withinHours(ts, ACTIVITY_WINDOWS.commitsHours)) {
+            if (action === 'opened') issuesOpened += 1;
+            if (action === 'closed') issuesClosed += 1;
+          }
         }
+        // Intentionally ignore WatchEvent (stars), ForkEvent, etc. for achievements and collaborators
       }
     }
   } catch (err) {
@@ -332,13 +403,17 @@ export async function fetchGitHubActivity(
           if (c.login.toLowerCase() === username.toLowerCase()) continue;
           if (isBotAccount(c.login, c.type)) continue;
           contributorCount += 1;
-          rawInteractions.push({
-            username: c.login,
-            id: c.id,
-            accountType: c.type,
-            interactionType: 'commit',
-            occurredAt: repo.pushed_at ?? undefined,
-          });
+          // Only invite repo contributors as active visitors if repo had activity within 7 days!
+          const pushedMs = repo.pushed_at ? Date.parse(repo.pushed_at) : NaN;
+          if (withinDays(pushedMs, ACTIVITY_WINDOWS.collaboratorsDays)) {
+            rawInteractions.push({
+              username: c.login,
+              id: c.id,
+              accountType: c.type,
+              interactionType: 'commit',
+              occurredAt: repo.pushed_at ?? undefined,
+            });
+          }
         }
       }
     } catch {
@@ -355,8 +430,8 @@ export async function fetchGitHubActivity(
         const published = parsedRel.data.filter((r) => !r.draft && !r.prerelease);
         totalReleases += published.length;
         for (const rel of published) {
-          const rMs = rel.published_at ? Date.parse(rel.published_at) : 0;
-          if (rMs > 0 && (now.getTime() - rMs) / (1000 * 60 * 60 * 24) <= 7) {
+          const rMs = rel.published_at ? Date.parse(rel.published_at) : NaN;
+          if (withinHours(rMs, ACTIVITY_WINDOWS.releasesHours)) {
             recentReleases += 1;
           }
         }
@@ -403,6 +478,11 @@ export async function fetchGitHubActivity(
       ? Math.max(0, (now.getTime() - previousLastMs) / (1000 * 60 * 60 * 24))
       : undefined;
 
+  const hasRecentCollaboration = collaborators.some((c) => {
+    const ms = c.lastInteractionAt ? Date.parse(c.lastInteractionAt) : NaN;
+    return withinDays(ms, ACTIVITY_WINDOWS.collaboratorsDays);
+  });
+
   const activityState = classifyActivityState({
     recentCommits,
     recentPullRequests,
@@ -414,6 +494,7 @@ export async function fetchGitHubActivity(
     todayActivityScore,
     previousDaysSinceActivity,
     collaborators,
+    hasRecentCollaboration,
   });
 
   const isAnniversary = isSameMonthDay(user.created_at, now);

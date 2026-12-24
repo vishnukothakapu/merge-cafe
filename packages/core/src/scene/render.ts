@@ -275,11 +275,10 @@ export function renderCafeSvg(
       );
     }
 
-    if (config.showBubbles && i < 2) {
+    // Show at most ONE speech bubble at a time (static: first visitor only; animated: non-overlapping sequence)
+    if (config.showBubbles && (!animated ? i === 0 : i < 3)) {
       const bubbleText = defaultBubbleFor(collab);
-      const bubbleCls = animated
-        ? `visitor-bubble${i > 0 ? ` visitor-bubble-${i + 1}` : ''}`
-        : 'visitor-bubble';
+      const bubbleCls = animated ? `visitor-bubble visitor-bubble-${i + 1}` : 'visitor-bubble';
       bubblesMarkup.push(
         renderSpeechBubble(bubbleText, slot.x + 9, slot.bubbleY, {
           bg: pal.bubbleBg,

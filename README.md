@@ -1,27 +1,24 @@
 <div align="center">
-  <img src="./examples/midnight/cafe.svg" alt="Merge Café — Midnight Café animated pixel-art scene" width="900" />
-  <h1>Merge Café</h1>
-  <p><strong>A tiny animated café for your GitHub profile.</strong><br/>Your contributions bring it to life. Your collaborators stop by for coffee.</p>
+  <h1>☕ Merge Café</h1>
+  <p><strong>Your GitHub activity, turned into a living pixel-art café.</strong></p>
+  <p>Every commit brings your café to life. Every collaboration brings a friend through the door.<br/>Work, rest, celebrate releases, and collect memories as your open-source journey unfolds.</p>
   <p>
-    <a href="#install-in-60-seconds">Install</a> ·
-    <a href="#themes">Themes</a> ·
-    <a href="#collaborator-visits">Collaborators</a> ·
-    <a href="#configuration">Configuration</a> ·
-    <a href="#local-development">Develop</a>
+    <a href="#install-in-60-seconds">Install in 60 Seconds</a> ·
+    <a href="#themes">Explore Themes</a> ·
+    <a href="#collaborator-visits">Collaborator Visits</a> ·
+    <a href="https://github.com/marketplace/actions/merge-cafe">Marketplace</a> ·
+    <a href="#local-development">Local Playground</a>
   </p>
+  <br />
+  <img src="./examples/midnight/cafe.svg" alt="Merge Café — Midnight Café animated pixel-art scene" width="900" />
 </div>
 
 ---
 
-Every contribution tells a story. Every collaboration brings someone through the door.
-
-**Merge Café** generates a self-contained, animated pixel-art SVG cutaway café directly inside your GitHub profile README using GitHub Actions—**zero backend servers, zero databases, zero JavaScript inside the SVG, and zero guilt-inducing streaks.**
-
-- **Handcrafted pixel art** — 320×120 cozy diorama compiled via greedy 2D rectangle merging into compact SVG paths (**~126–170 KB**, well under 500 KB).
-- **Real collaborator visits** — Developers who review, merge, or contribute to your public repositories visit your café with deterministic characters seeded from their GitHub username/ID.
-- **Permanent memories** — Milestones (first merged PR, first release, stars, anniversaries, frequent collaborators) unlock decorations persisted forever in `.merge-cafe/state.json`.
-- **Compassionate activity states** — `QUIET`, `LIGHT`, `FOCUSED`, `BUSY`, `CELEBRATING`, `COLLABORATING`, and `RETURNING`, measured against your own personal baseline.
-- **GitHub README native** — Pure SVG paths + CSS `@keyframes` with `prefers-reduced-motion` support and static fallback. No `<script>`, no `<foreignObject>`, no external fonts, no external network requests.
+- **Your own little world** — A cozy animated café that lives right inside your GitHub profile README.
+- **Friends drop by for coffee** — Real developers who review, merge, or contribute to your public repositories visit your café with consistent, recognizable pixel-art characters.
+- **Memories that stay** — First merged PR, first release, star milestones, anniversaries, and frequent collaborators unlock permanent decorations kept in `.merge-cafe/state.json`.
+- **Kind by design** — No dead pets, no broken streaks, no guilt. Quiet days simply mean reading a book by the rain while the cat naps.
 
 ## Install in 60 Seconds
 
@@ -105,22 +102,22 @@ Cedar cabin tucked inside misty evergreens, twinkling fireflies, mossy roof ridg
 | :---------------------------------------------------------------------------------: | :----------------------------------------------------------------------------------: | :------------------------------------------------------------------------------: |
 | <img src="./examples/states/celebrating.svg" alt="Celebrating state" width="280" /> | <img src="./examples/states/achievements.svg" alt="Unlocked memories" width="280" /> | <img src="./examples/states/quiet-solo.svg" alt="Quiet solo café" width="280" /> |
 
-| State           | Trigger (relative to your own baseline)     | Café Mood                                          |
-| :-------------- | :------------------------------------------ | :------------------------------------------------- |
-| `QUIET`         | No recent activity for 2+ days              | Reading a book by the rain, cozy & peaceful        |
-| `LIGHT`         | Casual activity below baseline              | Relaxed browsing & sipping coffee                  |
-| `FOCUSED`       | Steady day near personal baseline           | Active typing, animated laptop cursor, fresh steam |
-| `BUSY`          | Higher than usual activity (≥1.6× baseline) | Fast typing bursts & energized glow                |
-| `CELEBRATING`   | Recent merged PR or repository release      | Cheerful animation & subtle sparkles               |
-| `COLLABORATING` | Recent reviews, merges, or shared PRs       | Visitors gathered with laptops & coffee            |
-| `RETURNING`     | Back after a gentle break (7+ days)         | Warm welcoming wave & fresh brew                   |
+| State           | Recency Window & Trigger                                        | Café Mood                                          |
+| :-------------- | :-------------------------------------------------------------- | :------------------------------------------------- |
+| `QUIET`         | No commits (24h), merges (48h), releases (72h), or collabs (7d) | Reading a book by the rain, cozy & peaceful        |
+| `LIGHT`         | Casual activity below personal baseline (24h)                   | Relaxed browsing & sipping coffee                  |
+| `FOCUSED`       | Steady day near personal baseline (24h)                         | Active typing, animated laptop cursor, fresh steam |
+| `BUSY`          | Higher than usual activity (≥1.6× baseline, 24h)                | Fast typing bursts & energized glow                |
+| `CELEBRATING`   | Merged PR (48h) or published release (72h)                      | Cheerful animation & subtle sparkles               |
+| `COLLABORATING` | Recent human reviews, merges, or shared PRs (7d)                | Visitors gathered with laptops & coffee            |
+| `RETURNING`     | Back after a gentle break (7+ days)                             | Warm welcoming wave & fresh brew                   |
 
 ## Collaborator Visits
 
 When real developers review your pull requests, merge work, or contribute to your public repositories, up to **3 visitors** appear inside your café:
 
 - **Deterministic cross-installation identity:** Character traits (hair style, colors, outfit, accessory, laptop sticker, coffee preference) are derived deterministically from a hash of their GitHub username or stable public user ID. If both of you install Merge Café, your characters remain recognizable in both cafés—with no central database.
-- **Respectful filtering:** Automated bots (`[bot]`, `dependabot`, `renovate`, `github-actions`, etc.) and self-interactions are automatically ignored, and you can exclude any handle via `excluded_collaborators`.
+- **Respectful filtering & privacy:** Automated bots (`[bot]`, `dependabot`, `renovate`, `github-actions`, etc.), organization accounts, and self-interactions are ignored, and you can exclude any handle via `excluded_collaborators`. Public visitor handles are stored in `.merge-cafe/state.json` only when `visitors: true`.
 - **Decorative dialogue:** Minimal pixel speech bubbles (`LGTM!`, `Merged!`, `Coffee?`, `PR #1618`) are purely decorative animations, never presented as actual GitHub comments. Disable anytime with `show_bubbles: false` or `show_usernames: false`.
 
 ---
@@ -177,7 +174,7 @@ Available demo fixtures (`node packages/cli/dist/bin.js fixtures`):
 
 ## Architecture
 
-- **`packages/core`** — Pure, deterministic pixel-art engine (zero DOM / zero React). Greedy 2D rect merging, 3×5 bitmap font, handcrafted sprites, themes, weather, animations, and XML escaping.
+- **`packages/core`** — Pure, deterministic pixel-art engine (zero DOM / zero React). Compiles a 320×120 diorama via greedy 2D rectangle merging into compact XML-safe SVGs (~121–152 KB), with CSS `@keyframes`, `prefers-reduced-motion` support, static fallback, and a built-in 3×5 bitmap font (zero `<script>`, `<foreignObject>`, external fonts, or network requests).
 - **`packages/github`** — Lightweight native-`fetch` REST + optional GraphQL client, bot filtering, compassionate baseline classification, achievement evaluation, and atomic `.merge-cafe/state.json` persistence.
 - **`packages/cli`** — Local generator, HTML previewer, and 9 deterministic fixtures.
 - **`packages/action`** — Bundled `dist/index.cjs` GitHub Action runner (`action.yml`).

@@ -261,14 +261,25 @@ export function buildAnimationStyles(
       96% { transform: rotate(-3deg); }
     }
 
-    /* Visitor speech bubbles fade gently in and out */
-    .visitor-bubble { animation: mc-bubble ${s(9.5)} ease-in-out infinite; }
-    .visitor-bubble-2 { animation-delay: -3.2s; }
-    .visitor-bubble-3 { animation-delay: -6.1s; }
-    @keyframes mc-bubble {
-      0%, 16% { opacity: 0; transform: translateY(2px); }
-      24%, 64% { opacity: 0.98; transform: translateY(0); }
-      74%, 100% { opacity: 0; transform: translateY(-1px); }
+    /* Visitor speech bubbles cycle strictly one at a time (zero overlap!) */
+    .visitor-bubble { opacity: 0; animation-duration: ${s(12)}; animation-timing-function: ease-in-out; animation-iteration-count: infinite; }
+    .visitor-bubble-1 { animation-name: mc-bubble-1; }
+    .visitor-bubble-2 { animation-name: mc-bubble-2; }
+    .visitor-bubble-3 { animation-name: mc-bubble-3; }
+    @keyframes mc-bubble-1 {
+      0%, 2% { opacity: 0; transform: translateY(2px); }
+      5%, 26% { opacity: 0.98; transform: translateY(0); }
+      30%, 100% { opacity: 0; transform: translateY(-1px); }
+    }
+    @keyframes mc-bubble-2 {
+      0%, 34% { opacity: 0; transform: translateY(2px); }
+      38%, 59% { opacity: 0.98; transform: translateY(0); }
+      63%, 100% { opacity: 0; transform: translateY(-1px); }
+    }
+    @keyframes mc-bubble-3 {
+      0%, 67% { opacity: 0; transform: translateY(2px); }
+      71%, 92% { opacity: 0.98; transform: translateY(0); }
+      96%, 100% { opacity: 0; transform: translateY(-1px); }
     }
 
     /* Subtle visitor breathing */
@@ -295,7 +306,8 @@ export function buildAnimationStyles(
       .owner-f, .pet-frame, .pet-pair { opacity: 0; }
       .owner-f1, .pet-f1, .pet-p1 { opacity: 1; }
       .shooting-star, .car-light-a, .car-light-b { opacity: 0; }
-      .visitor-bubble { opacity: 0.95; }
+      .visitor-bubble { opacity: 0; }
+      .visitor-bubble-1 { opacity: 0.95; }
     }
   `;
 }

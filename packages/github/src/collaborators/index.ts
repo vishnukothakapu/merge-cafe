@@ -27,7 +27,10 @@ const KNOWN_BOT_EXACT = new Set([
 export function isBotAccount(username: string, accountType?: string): boolean {
   const lower = username.toLowerCase().trim();
   if (!lower) return true;
-  if (accountType && accountType.toLowerCase() === 'bot') return true;
+  if (accountType) {
+    const t = accountType.toLowerCase();
+    if (t === 'bot' || t === 'organization') return true;
+  }
   if (lower.endsWith('[bot]') || lower.endsWith('-bot') || lower.endsWith('_bot')) return true;
   if (KNOWN_BOT_EXACT.has(lower)) return true;
   return false;

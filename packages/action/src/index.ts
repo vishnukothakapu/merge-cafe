@@ -151,14 +151,32 @@ async function main(): Promise<void> {
     throw err;
   }
 
-  const result = renderCafeSvg(activity, config);
+  // Guard against partial API failures (e.g. profile 200 but repos & events 403/500)
+  const dc = activity.dataCompleteness;
+  const essentialDataUnavailable = Boolean(
+    dc && !dc.repos && !dc.restEvents && !dc.graphqlCalendar
+  );
+  if (essentialDataUnavailable && existingSvg) {
+    console.warn(
+      '[merge-cafe] Essential activity endpoints unavailable (repos/events/calendar); preserving previous valid SVG.'
+    );
+    setOutput('changed', 'false');
+    setOutput('output', path.relative(process.cwd(), outputPath));
+    return;
+  }
+
+  // Privacy: if visitors are disabled, do not persist collaborator handles in state.json
+  const effectiveActivity = config.visitors ? activity : { ...activity, collaborators: [] };
+  const result = renderCafeSvg(effectiveActivity, config);
   const svgChanged = existingSvg !== result.svg;
 
   if (svgChanged) {
     await atomicWriteFile(outputPath, result.svg);
   }
 
-  const nextState = mergePersistentState(previousState, activity);
+  const nextState = mergePersistentState(previousState, effectiveActivity, undefined, {
+    persistCollaborators: config.visitors,
+  });
   const prevAchKey = (previousState?.achievements ?? [])
     .map((a) => a.id)
     .sort()
@@ -167,11 +185,34 @@ async function main(): Promise<void> {
     .map((a) => a.id)
     .sort()
     .join(',');
+  const prevFreqKey = JSON.stringify(
+    Object.entries(previousState?.frequentCollaborators ?? {}).sort(([a], [b]) =>
+      a.localeCompare(b)
+    )
+  );
+  const nextFreqKey = JSON.stringify(
+    Object.entries(nextState.frequentCollaborators).sort(([a], [b]) => a.localeCompare(b))
+  );
+  const prevMetricsKey = previousState
+    ? JSON.stringify({
+        peakStars: previousState.metrics.peakStars,
+        totalMergedPrsSeen: previousState.metrics.totalMergedPrsSeen,
+        totalReleasesSeen: previousState.metrics.totalReleasesSeen,
+        dailyBaselineHistory: previousState.metrics.dailyBaselineHistory,
+      })
+    : '';
+  const nextMetricsKey = JSON.stringify({
+    peakStars: nextState.metrics.peakStars,
+    totalMergedPrsSeen: nextState.metrics.totalMergedPrsSeen,
+    totalReleasesSeen: nextState.metrics.totalReleasesSeen,
+    dailyBaselineHistory: nextState.metrics.dailyBaselineHistory,
+  });
   const stateChanged =
     !previousState ||
     prevAchKey !== nextAchKey ||
-    previousState.lastState !== nextState.lastState ||
-    previousState.metrics.peakStars !== nextState.metrics.peakStars;
+    prevFreqKey !== nextFreqKey ||
+    prevMetricsKey !== nextMetricsKey ||
+    previousState.lastState !== nextState.lastState;
 
   if (stateChanged || svgChanged) {
     await savePersistentState(statePath, nextState);
