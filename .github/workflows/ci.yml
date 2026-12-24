@@ -22,11 +22,11 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: pnpm build
       - run: pnpm typecheck
       - run: pnpm lint
       - run: pnpm format:check
       - run: pnpm test
-      - run: pnpm build
       - name: Verify demo SVG generation and size budget
         run: |
           node packages/cli/dist/bin.js generate --demo --fixture active --theme midnight --out /tmp/midnight.svg
