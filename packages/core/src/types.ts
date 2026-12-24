@@ -149,6 +149,7 @@ export const NormalizedActivitySchema = z.object({
   activityState: ActivityStateSchema.default('FOCUSED'),
   isAnniversary: z.boolean().default(false),
   collaborators: z.array(CollaboratorSchema).max(12).default([]),
+  allCollaborators: z.array(CollaboratorSchema).max(12).optional(),
   achievements: z.array(UnlockedAchievementSchema).max(20).default([]),
   dataCompleteness: z
     .object({
@@ -202,6 +203,7 @@ export const PersistentStateSchema = z.object({
   achievements: z.array(UnlockedAchievementSchema),
   frequentCollaborators: z.record(z.string().max(39), z.number().int().nonnegative()).default({}),
   seenInteractionIds: z.array(z.string().max(80)).max(500).default([]),
+  migrationVersion: z.number().int().nonnegative().optional(),
   metrics: z
     .object({
       peakStars: z.number().int().nonnegative().default(0),

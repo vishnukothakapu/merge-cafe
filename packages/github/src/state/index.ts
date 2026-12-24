@@ -1,9 +1,10 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { NormalizedActivity, PersistentState } from '@merge-cafe/core';
-import { PersistentStateSchema } from '@merge-cafe/core';
+import { hashString, PersistentStateSchema } from '@merge-cafe/core';
 
 export const DEFAULT_STATE_PATH = '.merge-cafe/state.json';
+export const CURRENT_MIGRATION_VERSION = 2;
 
 export type LoadStateResult =
   | { status: 'ok'; state: PersistentState }
@@ -54,6 +55,19 @@ export async function loadPersistentState(filePath: string): Promise<PersistentS
   return res.status === 'ok' ? res.state : null;
 }
 
+/**
+ * Detect legacy v1.0.0/v1.0.1 state containing unverified collaborator frequencies
+ * (recorded before event-ID deduplication existed).
+ */
+export function isLegacyUnverifiedState(previous: PersistentState | null): boolean {
+  if (!previous) return false;
+  if ((previous.migrationVersion ?? 0) >= CURRENT_MIGRATION_VERSION) return false;
+  return (
+    previous.seenInteractionIds.length === 0 &&
+    Object.keys(previous.frequentCollaborators).length > 0
+  );
+}
+
 export function assertStateOwnership(
   previous: PersistentState | null,
   ownerUsername: string,
@@ -75,6 +89,10 @@ export function assertStateOwnership(
   }
 }
 
+export function buildOpaqueInteractionId(rawKey: string): string {
+  return `h:${hashString(rawKey).toString(16)}`;
+}
+
 export function mergePersistentState(
   previous: PersistentState | null,
   activity: NormalizedActivity,
@@ -90,16 +108,39 @@ export function mergePersistentState(
     (options?.excludedCollaborators ?? []).map((u) => u.toLowerCase().trim()).filter(Boolean)
   );
 
-  // Event-ID-based deduplication so polling the same review across days counts ONCE!
-  const seenIds = new Set<string>(persistCollabs ? (previous?.seenInteractionIds ?? []) : []);
+  // BUG 23: When upgrading from legacy v1.0.1 state with unverified counts and no event IDs,
+  // reset unverified collaborator frequency counts while preserving all achievements & timestamps.
+  const legacyUpgrade = isLegacyUnverifiedState(previous);
+
+  // BUG 22: Strip excluded handles from BOTH frequentCollaborators AND legacy seenInteractionIds
+  const idContainsExcluded = (id: string): boolean => {
+    if (excludedSet.size === 0) return false;
+    const lowerId = id.toLowerCase();
+    for (const ex of excludedSet) {
+      if (lowerId.includes(`:${ex}`) || lowerId.endsWith(ex)) return true;
+    }
+    return false;
+  };
+
+  const seenIds = new Set<string>(
+    persistCollabs && !legacyUpgrade
+      ? (previous?.seenInteractionIds ?? []).filter((id) => !idContainsExcluded(id))
+      : []
+  );
+
   const freq: Record<string, number> = {};
   if (persistCollabs) {
-    for (const [handle, count] of Object.entries(previous?.frequentCollaborators ?? {})) {
-      if (!excludedSet.has(handle.toLowerCase())) {
-        freq[handle] = count;
+    if (!legacyUpgrade) {
+      for (const [handle, count] of Object.entries(previous?.frequentCollaborators ?? {})) {
+        if (!excludedSet.has(handle.toLowerCase())) {
+          freq[handle] = count;
+        }
       }
     }
-    for (const collab of activity.collaborators) {
+
+    // Use unsliced eligible collaborators so visual max_visitors never hides persistence!
+    const sourceCollabs = activity.allCollaborators ?? activity.collaborators;
+    for (const collab of sourceCollabs) {
       const key = collab.username.toLowerCase();
       if (excludedSet.has(key)) continue;
       const ids = collab.interactionIds ?? [];
@@ -115,14 +156,24 @@ export function mergePersistentState(
           freq[key] = (freq[key] ?? 0) + addedCount;
         }
       } else {
-        // Fallback for synthetic demo fixtures without event IDs: stable composite key
-        const fallbackId = `syn:${key}:${collab.interactionType}:${collab.lastInteractionAt ?? currentDay}`;
+        // Opaque deterministic hash (no raw username embedded in seenInteractionIds!)
+        const fallbackId = buildOpaqueInteractionId(
+          `syn:${key}:${collab.interactionType}:${collab.lastInteractionAt ?? currentDay}`
+        );
         if (!seenIds.has(fallbackId)) {
           seenIds.add(fallbackId);
           freq[key] = (freq[key] ?? 0) + 1;
         }
       }
     }
+  }
+
+  // Cap frequentCollaborators to top 100 entries to prevent unbounded state growth
+  const boundedFreq: Record<string, number> = {};
+  for (const [k, v] of Object.entries(freq)
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 100)) {
+    boundedFreq[k] = v;
   }
 
   const prevMetrics = previous?.metrics ?? {
@@ -141,7 +192,11 @@ export function mergePersistentState(
   for (const d of sortedDates) {
     trimmedByDate[d] = byDate[d]!;
   }
-  const baselineHistory = sortedDates.map((d) => trimmedByDate[d]!);
+  const hasDateMap = Object.keys(prevMetrics.dailyBaselineByDate ?? {}).length > 0;
+  // Preserve legacy dailyBaselineHistory values when upgrading from v1.0.1 state
+  const baselineHistory = hasDateMap
+    ? sortedDates.map((d) => trimmedByDate[d]!)
+    : [...prevMetrics.dailyBaselineHistory, activity.todayActivityScore].slice(-90);
 
   // Merge achievements preserving earliest unlock metadata
   const achMap = new Map((previous?.achievements ?? []).map((a) => [a.id, a] as const));
@@ -174,8 +229,9 @@ export function mergePersistentState(
     lastActivityAt: nextLastActivityAt,
     lastState: activity.activityState,
     achievements: [...achMap.values()],
-    frequentCollaborators: freq,
+    frequentCollaborators: boundedFreq,
     seenInteractionIds: [...seenIds].slice(-500),
+    migrationVersion: CURRENT_MIGRATION_VERSION,
     metrics: {
       peakStars: Math.max(prevMetrics.peakStars, activity.totalStars),
       totalMergedPrsSeen: mergedPrsSeen,

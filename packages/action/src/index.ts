@@ -207,7 +207,9 @@ async function main(): Promise<void> {
   }
 
   // Privacy (BUG 19): if visitors are disabled, do not render or persist collaborator handles
-  const effectiveActivity = config.visitors ? activity : { ...activity, collaborators: [] };
+  const effectiveActivity = config.visitors
+    ? activity
+    : { ...activity, collaborators: [], allCollaborators: [] };
   // BUG 14: Pass reference date so time_of_day: 'auto' uses actual local hour in config.timezone!
   const result = renderCafeSvg(effectiveActivity, config, { now });
   const svgChanged = existingSvg !== result.svg;
@@ -253,6 +255,10 @@ async function main(): Promise<void> {
   });
   const stateChanged =
     !previousState ||
+    previousState.userId !== nextState.userId ||
+    previousState.migrationVersion !== nextState.migrationVersion ||
+    JSON.stringify(previousState.seenInteractionIds) !==
+      JSON.stringify(nextState.seenInteractionIds) ||
     prevAchKey !== nextAchKey ||
     prevFreqKey !== nextFreqKey ||
     prevMetricsKey !== nextMetricsKey ||

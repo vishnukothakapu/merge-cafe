@@ -11,7 +11,11 @@ import {
   classifyActivityState,
   evaluateAchievements,
 } from '../normalization/index.js';
-import { assertStateOwnership } from '../state/index.js';
+import {
+  assertStateOwnership,
+  buildOpaqueInteractionId,
+  isLegacyUnverifiedState,
+} from '../state/index.js';
 
 const GitHubUserSchema = z.object({
   login: z.string(),
@@ -54,6 +58,31 @@ const GitHubReleaseSchema = z.object({
   published_at: z.string().nullable().optional(),
   draft: z.boolean().default(false),
   prerelease: z.boolean().default(false),
+});
+
+const GraphQLCalendarSchema = z.object({
+  data: z.object({
+    user: z.object({
+      contributionsCollection: z.object({
+        contributionCalendar: z.object({
+          weeks: z
+            .array(
+              z.object({
+                contributionDays: z
+                  .array(
+                    z.object({
+                      contributionCount: z.number().int().nonnegative(),
+                    })
+                  )
+                  .min(1),
+              })
+            )
+            .min(1),
+        }),
+      }),
+    }),
+  }),
+  errors: z.array(z.unknown()).optional(),
 });
 
 export interface GitHubClientOptions {
@@ -139,10 +168,17 @@ export async function fetchGitHubActivity(
         });
 
         const remaining = res.headers.get('x-ratelimit-remaining');
+        const retryAfterRaw = res.headers.get('retry-after');
+        const retryAfterSec = retryAfterRaw ? Number.parseInt(retryAfterRaw, 10) : NaN;
+
         if (res.status === 403 && remaining === '0') {
           throw new GitHubApiError('GitHub API rate limit reached', 403, true);
         }
         if (res.status === 429) {
+          if (attempt < maxRetries && Number.isFinite(retryAfterSec) && retryAfterSec <= 2) {
+            await new Promise((r) => setTimeout(r, Math.max(200, retryAfterSec * 1000)));
+            continue;
+          }
           throw new GitHubApiError('GitHub API secondary rate limit hit', 429, true);
         }
         if (res.status >= 500 && attempt < maxRetries) {
@@ -182,7 +218,6 @@ export async function fetchGitHubActivity(
   const userRaw = await requestJson(`${baseUrl}/users/${encodeURIComponent(username)}`);
   const user = GitHubUserSchema.parse(userRaw);
 
-  // Refuse to inherit another GitHub user's persistent state/achievements (BUG 08)
   assertStateOwnership(options.previousState ?? null, user.login, user.id);
 
   // 2. Public repos (capped to 100 recently pushed non-private repos)
@@ -212,7 +247,7 @@ export async function fetchGitHubActivity(
     .slice(0, 6)
     .map(([lang]) => lang);
 
-  // 3. Public events with strict recency windows, separate contribution metrics & verified org IDs
+  // 3. Public events with strict recency windows, verified authorship, opaque IDs & real org IDs
   let recentCommits = 0;
   let recentPullRequests = 0;
   let mergedPullRequests = 0;
@@ -226,6 +261,7 @@ export async function fetchGitHubActivity(
   let mostRecentWorkMs = 0;
   let mostRecentWorkIso: string | undefined;
 
+  const workEventTimesMs: number[] = [];
   const verifiedOrgIds = new Set<number>();
   const rawInteractions: RawCollaboratorInteraction[] = [];
   const dailyBuckets = new Map<string, number>();
@@ -247,8 +283,8 @@ export async function fetchGitHubActivity(
         const ts = Date.parse(ev.created_at);
         const isWorkEvent = WORK_EVENT_TYPES.has(ev.type);
 
-        // BUG 10: Only work events update dailyBuckets & mostRecentWorkMs (never WatchEvent stars!)
         if (isWorkEvent && !Number.isNaN(ts)) {
+          workEventTimesMs.push(ts);
           if (ts > mostRecentWorkMs) {
             mostRecentWorkMs = ts;
             mostRecentWorkIso = ev.created_at;
@@ -264,7 +300,6 @@ export async function fetchGitHubActivity(
         const isExternal = Boolean(repoOwner) && repoOwner.toLowerCase() !== lowerOwner;
         const payload = ev.payload ?? {};
 
-        // BUG 03: Only count VERIFIED organizations (ev.org carries numeric id ONLY for real orgs!)
         if (isWorkEvent && isExternal && ev.org?.id) {
           verifiedOrgIds.add(ev.org.id);
         }
@@ -280,12 +315,16 @@ export async function fetchGitHubActivity(
         } else if (ev.type === 'PullRequestEvent') {
           const action = String(payload.action ?? '');
           const pr = payload.pull_request as Record<string, unknown> | undefined;
-          const merged = Boolean(pr?.merged);
+          // BUG 26: Support compact action === 'merged' event variant!
+          const merged = Boolean(pr?.merged) || action === 'merged';
           const prNum = typeof pr?.number === 'number' ? `PR #${pr.number}` : undefined;
           const prAuthor = pr?.user as { login?: string; id?: number; type?: string } | undefined;
-          const isAuthoredByOwner = !prAuthor?.login || prAuthor.login.toLowerCase() === lowerOwner;
 
-          // BUG 02: Only authored external PRs count toward first_external_pr!
+          // BUG 20: STRICT verified authorship (never assume owner authored when prAuthor is missing!)
+          const isAuthoredByOwner =
+            (typeof prAuthor?.id === 'number' && prAuthor.id === user.id) ||
+            (typeof prAuthor?.login === 'string' && prAuthor.login.toLowerCase() === lowerOwner);
+
           if (isExternal && isAuthoredByOwner && (action === 'opened' || merged)) {
             authoredExternalPullRequests += 1;
           }
@@ -295,12 +334,10 @@ export async function fetchGitHubActivity(
           if (merged && withinHours(ts, ACTIVITY_WINDOWS.mergesHours)) {
             mergedPullRequests += 1;
           }
-          // BUG 04: Only count authoredMergedPullRequests when owner authored the merged PR!
           if (merged && isAuthoredByOwner) {
             authoredMergedPullRequests += 1;
           }
 
-          // Derive visitors strictly from verified human accounts & event IDs (BUG 01 & BUG 05)
           if (withinDays(ts, ACTIVITY_WINDOWS.collaboratorsDays)) {
             const mergedBy = pr?.merged_by as
               { login?: string; id?: number; type?: string } | undefined;
@@ -310,9 +347,12 @@ export async function fetchGitHubActivity(
               mergedBy.login.toLowerCase() !== lowerOwner &&
               !isBotAccount(mergedBy.login, mergedBy.type)
             ) {
+              // BUG 22: Opaque interaction IDs with NO embedded username!
               const idKey = ev.id
-                ? `ev:${ev.id}:merge:${mergedBy.login.toLowerCase()}`
-                : `pr:${repoFullName}#${pr?.number ?? 0}:merge:${mergedBy.login.toLowerCase()}`;
+                ? `ev:${ev.id}:merge`
+                : buildOpaqueInteractionId(
+                    `pr:${repoFullName}#${pr?.number ?? 0}:merge:${mergedBy.login.toLowerCase()}`
+                  );
               rawInteractions.push({
                 username: mergedBy.login,
                 id: mergedBy.id,
@@ -330,8 +370,10 @@ export async function fetchGitHubActivity(
               !isBotAccount(prAuthor.login, prAuthor.type)
             ) {
               const idKey = ev.id
-                ? `ev:${ev.id}:pr:${prAuthor.login.toLowerCase()}`
-                : `pr:${repoFullName}#${pr?.number ?? 0}:pr:${prAuthor.login.toLowerCase()}`;
+                ? `ev:${ev.id}:pr`
+                : buildOpaqueInteractionId(
+                    `pr:${repoFullName}#${pr?.number ?? 0}:pr:${prAuthor.login.toLowerCase()}`
+                  );
               rawInteractions.push({
                 username: prAuthor.login,
                 id: prAuthor.id,
@@ -361,8 +403,10 @@ export async function fetchGitHubActivity(
               !isBotAccount(prAuthor.login, prAuthor.type)
             ) {
               const idKey = ev.id
-                ? `ev:${ev.id}:prauthor:${prAuthor.login.toLowerCase()}`
-                : `rev:${repoFullName}#${pr?.number ?? 0}:${prAuthor.login.toLowerCase()}:${ev.created_at.slice(0, 10)}`;
+                ? `ev:${ev.id}:prauthor`
+                : buildOpaqueInteractionId(
+                    `rev:${repoFullName}#${pr?.number ?? 0}:a:${prAuthor.login.toLowerCase()}:${ev.created_at.slice(0, 10)}`
+                  );
               rawInteractions.push({
                 username: prAuthor.login,
                 id: prAuthor.id,
@@ -379,8 +423,10 @@ export async function fetchGitHubActivity(
               !isBotAccount(reviewer.login, reviewer.type)
             ) {
               const idKey = ev.id
-                ? `ev:${ev.id}:reviewer:${reviewer.login.toLowerCase()}`
-                : `rev:${repoFullName}#${pr?.number ?? 0}:${reviewer.login.toLowerCase()}:${ev.created_at.slice(0, 10)}`;
+                ? `ev:${ev.id}:reviewer`
+                : buildOpaqueInteractionId(
+                    `rev:${repoFullName}#${pr?.number ?? 0}:r:${reviewer.login.toLowerCase()}:${ev.created_at.slice(0, 10)}`
+                  );
               rawInteractions.push({
                 username: reviewer.login,
                 id: reviewer.id,
@@ -399,14 +445,13 @@ export async function fetchGitHubActivity(
             if (action === 'closed') issuesClosed += 1;
           }
         }
-        // WatchEvent (stars), ForkEvent, etc. are intentionally ignored.
       }
     }
   } catch (err) {
     log(`Events fetch degraded: ${redactToken(String(err), options.token)}`);
   }
 
-  // 4. Optional GraphQL contributionsCollection (sliced strictly to last 90 days — BUG 13)
+  // 4. Optional GraphQL contributionsCollection with strict validation (BUG 25)
   let graphqlDailyCounts: number[] = [];
   if (options.token) {
     try {
@@ -414,27 +459,22 @@ export async function fetchGitHubActivity(
         query: `query($login:String!){user(login:$login){contributionsCollection{contributionCalendar{weeks{contributionDays{contributionCount}}}}}}`,
         variables: { login: username },
       };
-      const gqlRaw = (await requestJson(`${baseUrl}/graphql`, {
+      const gqlRaw = await requestJson(`${baseUrl}/graphql`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(gqlBody),
-      })) as {
-        data?: {
-          user?: {
-            contributionsCollection?: {
-              contributionCalendar?: {
-                weeks?: { contributionDays?: { contributionCount?: number }[] }[];
-              };
-            };
-          };
-        };
-      };
-      const weeks = gqlRaw.data?.user?.contributionsCollection?.contributionCalendar?.weeks ?? [];
-      graphqlDailyCounts = weeks
-        .flatMap((w) => (w.contributionDays ?? []).map((d) => d.contributionCount ?? 0))
-        .slice(-ACTIVITY_WINDOWS.baselineDays);
-      if (graphqlDailyCounts.length > 0) {
-        completeness.graphqlCalendar = true;
+      });
+      const parsedGql = GraphQLCalendarSchema.safeParse(gqlRaw);
+      if (parsedGql.success && (!parsedGql.data.errors || parsedGql.data.errors.length === 0)) {
+        const counts = parsedGql.data.data.user.contributionsCollection.contributionCalendar.weeks
+          .flatMap((w) => w.contributionDays.map((d) => d.contributionCount))
+          .slice(-ACTIVITY_WINDOWS.baselineDays);
+        if (counts.length > 0) {
+          graphqlDailyCounts = counts;
+          completeness.graphqlCalendar = true;
+        }
+      } else {
+        log('GraphQL calendar returned errors or malformed data; ignoring.');
       }
     } catch (err) {
       log(
@@ -444,7 +484,6 @@ export async function fetchGitHubActivity(
   }
 
   // 5. Inspect top 3 owned non-fork repos for historical contributor count & releases
-  // BUG 01: NEVER turn repo contributors into live visitors using repo.pushed_at!
   const inspectRepos = repos.filter((r) => !r.fork).slice(0, 3);
   let contributorCount = 0;
   let totalReleases = 0;
@@ -489,7 +528,7 @@ export async function fetchGitHubActivity(
     }
   }
 
-  // 6. Select collaborators for classification BEFORE applying visual display limits (BUG 12)
+  // 6. Select collaborators for classification BEFORE applying visual display limits
   const allEligibleCollaborators = selectCollaborators(rawInteractions, {
     ownerUsername: user.login,
     excluded: options.excludedCollaborators,
@@ -497,15 +536,26 @@ export async function fetchGitHubActivity(
     now,
   });
 
-  // 7. Compute 90-day personal baseline (merged with persisted date-keyed history)
+  // 7. BUG 21: Deduplicate baseline datasets BY CALENDAR DATE before computing personal baseline!
   const todayKey = now.toISOString().slice(0, 10);
   const persistedByDate = options.previousState?.metrics.dailyBaselineByDate ?? {};
+  const mergedByDate = new Map<string, number>();
+  for (const [d, v] of Object.entries(persistedByDate)) {
+    mergedByDate.set(d, v);
+  }
+  for (const [d, v] of dailyBuckets.entries()) {
+    mergedByDate.set(d, Math.max(mergedByDate.get(d) ?? 0, v));
+  }
+  const sortedMergedDates = [...mergedByDate.keys()].sort().slice(-ACTIVITY_WINDOWS.baselineDays);
+  const dedupRestValues = sortedMergedDates.map((d) => mergedByDate.get(d)!);
+  const legacyBaselineValues = options.previousState?.metrics.dailyBaselineHistory ?? [];
+
   const mergedBaselineValues =
     graphqlDailyCounts.length > 0
       ? graphqlDailyCounts
-      : [...Object.values(persistedByDate), ...dailyBuckets.values()].slice(
-          -ACTIVITY_WINDOWS.baselineDays
-        );
+      : dedupRestValues.length > 0
+        ? dedupRestValues
+        : legacyBaselineValues;
   const dailyAverageBaseline = calculatePersonalBaseline(mergedBaselineValues, 2);
 
   const todayActivityScore =
@@ -516,16 +566,28 @@ export async function fetchGitHubActivity(
   const daysSinceLastActivity =
     mostRecentWorkMs > 0 ? Math.max(0, (nowMs - mostRecentWorkMs) / (1000 * 60 * 60 * 24)) : 14;
 
-  // BUG 11: Compute RETURNING from the gap between previous work event & current work event!
+  // BUG 24: Check gap between consecutive real work events (including intermediate events in feed!)
   const previousLastMs = options.previousState?.lastActivityAt
     ? Date.parse(options.previousState.lastActivityAt)
     : NaN;
+  if (!Number.isNaN(previousLastMs)) {
+    workEventTimesMs.push(previousLastMs);
+  }
+  const sortedWorkTimes = [...new Set(workEventTimesMs)].sort((a, b) => a - b);
+  let gapBeforeLatestDays = 0;
+  if (sortedWorkTimes.length >= 2) {
+    const latestIdx = sortedWorkTimes.lastIndexOf(mostRecentWorkMs);
+    if (latestIdx > 0) {
+      gapBeforeLatestDays =
+        (sortedWorkTimes[latestIdx]! - sortedWorkTimes[latestIdx - 1]!) / (1000 * 60 * 60 * 24);
+    }
+  }
   const isReturning =
     mostRecentWorkMs > 0 &&
-    !Number.isNaN(previousLastMs) &&
-    mostRecentWorkMs > previousLastMs &&
     withinHours(mostRecentWorkMs, ACTIVITY_WINDOWS.commitsHours) &&
-    (mostRecentWorkMs - previousLastMs) / (1000 * 60 * 60 * 24) >= 7;
+    gapBeforeLatestDays >= 7 &&
+    !Number.isNaN(previousLastMs) &&
+    mostRecentWorkMs > previousLastMs;
 
   const hasRecentCollaboration = allEligibleCollaborators.some((c) => {
     const ms = c.lastInteractionAt ? Date.parse(c.lastInteractionAt) : NaN;
@@ -546,14 +608,19 @@ export async function fetchGitHubActivity(
     hasRecentCollaboration,
   });
 
-  // Compute deduplicated collaborator counts for achievement evaluation using event IDs (BUG 05)
-  const seenIds = new Set<string>(options.previousState?.seenInteractionIds ?? []);
+  // BUG 23: Ignore unverified legacy collaborator counts when unlocking frequent_collaborator
+  const legacyUpgrade = isLegacyUnverifiedState(options.previousState ?? null);
+  const seenIds = new Set<string>(
+    legacyUpgrade ? [] : (options.previousState?.seenInteractionIds ?? [])
+  );
   const excludedSet = new Set(
     (options.excludedCollaborators ?? []).map((u) => u.toLowerCase().trim()).filter(Boolean)
   );
   const freqCounts: Record<string, number> = {};
-  for (const [k, v] of Object.entries(options.previousState?.frequentCollaborators ?? {})) {
-    if (!excludedSet.has(k.toLowerCase())) freqCounts[k] = v;
+  if (!legacyUpgrade) {
+    for (const [k, v] of Object.entries(options.previousState?.frequentCollaborators ?? {})) {
+      if (!excludedSet.has(k.toLowerCase())) freqCounts[k] = v;
+    }
   }
   for (const c of allEligibleCollaborators) {
     const k = c.username.toLowerCase();
@@ -585,7 +652,6 @@ export async function fetchGitHubActivity(
     now.toISOString()
   );
 
-  // Apply display limit strictly to the returned visitors list (BUG 12)
   const visibleLimit = Math.max(0, Math.min(12, options.maxVisitors ?? 3));
 
   return {
@@ -619,6 +685,7 @@ export async function fetchGitHubActivity(
     activityState,
     isAnniversary,
     collaborators: allEligibleCollaborators.slice(0, visibleLimit),
+    allCollaborators: allEligibleCollaborators,
     achievements,
     dataCompleteness: completeness,
   };

@@ -155,24 +155,28 @@ export default function App() {
 
   const rendered = useMemo(() => {
     const activity = buildDemoActivity(cfg.username, cfg.state, cfg.visitors, cfg.allAchievements);
-    return renderCafeSvg(activity, {
-      username: activity.username,
-      theme: cfg.theme,
-      pet: cfg.pet,
-      weather: cfg.weather,
-      timeOfDay: cfg.timeOfDay,
-      visitors: cfg.visitors > 0,
-      maxVisitors: cfg.visitors,
-      showUsernames: cfg.showUsernames,
-      showBubbles: cfg.showBubbles,
-      showAchievements: cfg.showAchievements,
-      animation: cfg.animation,
-      character: {
-        hairStyle: cfg.hairStyle,
-        outfitStyle: cfg.outfitStyle,
-        accessory: cfg.accessory,
+    return renderCafeSvg(
+      activity,
+      {
+        username: activity.username,
+        theme: cfg.theme,
+        pet: cfg.pet,
+        weather: cfg.weather,
+        timeOfDay: cfg.timeOfDay,
+        visitors: cfg.visitors > 0,
+        maxVisitors: cfg.visitors,
+        showUsernames: cfg.showUsernames,
+        showBubbles: cfg.showBubbles,
+        showAchievements: cfg.showAchievements,
+        animation: cfg.animation,
+        character: {
+          hairStyle: cfg.hairStyle,
+          outfitStyle: cfg.outfitStyle,
+          accessory: cfg.accessory,
+        },
       },
-    });
+      { now: new Date() }
+    );
   }, [cfg]);
 
   const safeUser = cfg.username.replace(/[^a-zA-Z0-9-]/g, '') || 'YOUR_USERNAME';
@@ -238,24 +242,28 @@ jobs:
 
   const downloadSvg = (staticMode: boolean) => {
     const activity = buildDemoActivity(cfg.username, cfg.state, cfg.visitors, cfg.allAchievements);
-    const out = renderCafeSvg(activity, {
-      username: activity.username,
-      theme: cfg.theme,
-      pet: cfg.pet,
-      weather: cfg.weather,
-      timeOfDay: cfg.timeOfDay,
-      visitors: cfg.visitors > 0,
-      maxVisitors: cfg.visitors,
-      showUsernames: cfg.showUsernames,
-      showBubbles: cfg.showBubbles,
-      showAchievements: cfg.showAchievements,
-      animation: staticMode ? 'static' : cfg.animation,
-      character: {
-        hairStyle: cfg.hairStyle,
-        outfitStyle: cfg.outfitStyle,
-        accessory: cfg.accessory,
+    const out = renderCafeSvg(
+      activity,
+      {
+        username: activity.username,
+        theme: cfg.theme,
+        pet: cfg.pet,
+        weather: cfg.weather,
+        timeOfDay: cfg.timeOfDay,
+        visitors: cfg.visitors > 0,
+        maxVisitors: cfg.visitors,
+        showUsernames: cfg.showUsernames,
+        showBubbles: cfg.showBubbles,
+        showAchievements: cfg.showAchievements,
+        animation: staticMode ? 'static' : cfg.animation,
+        character: {
+          hairStyle: cfg.hairStyle,
+          outfitStyle: cfg.outfitStyle,
+          accessory: cfg.accessory,
+        },
       },
-    });
+      { now: new Date() }
+    );
     const blob = new Blob([out.svg], { type: 'image/svg+xml;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');

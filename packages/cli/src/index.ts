@@ -114,6 +114,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
   const pet = CompanionIdSchema.parse(typeof flags.pet === 'string' ? flags.pet : 'cat');
   const weather = WeatherIdSchema.parse(typeof flags.weather === 'string' ? flags.weather : 'auto');
   const timeOfDay = TimeOfDaySchema.parse(typeof flags.time === 'string' ? flags.time : 'auto');
+  const timezone = typeof flags.timezone === 'string' ? flags.timezone : 'UTC';
   const animation = flags.static
     ? 'static'
     : AnimationIntensitySchema.parse(
@@ -174,7 +175,19 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     }
   }
 
-  const effectiveActivity = visitorsEnabled ? activity : { ...activity, collaborators: [] };
+  if (!isDemo && activity.dataCompleteness) {
+    const dc = activity.dataCompleteness;
+    if (!dc.restEvents && !dc.graphqlCalendar) {
+      console.error(
+        '[merge-cafe] Unable to fetch GitHub activity data (events and calendar unavailable).'
+      );
+      return 1;
+    }
+  }
+
+  const effectiveActivity = visitorsEnabled
+    ? activity
+    : { ...activity, collaborators: [], allCollaborators: [] };
   const result = renderCafeSvg(
     effectiveActivity,
     {
@@ -183,6 +196,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       pet,
       weather,
       timeOfDay,
+      timezone,
       visitors: visitorsEnabled,
       maxVisitors,
       showUsernames,

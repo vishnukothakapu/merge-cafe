@@ -117,7 +117,7 @@ Cedar cabin tucked inside misty evergreens, twinkling fireflies, mossy roof ridg
 When real developers review your pull requests, merge work, or contribute to your public repositories, up to **3 visitors** appear inside your café:
 
 - **Deterministic cross-installation identity:** Character traits (hair style, colors, outfit, accessory, laptop sticker, coffee preference) are derived deterministically from a hash of their GitHub username or stable public user ID. If both of you install Merge Café, your characters remain recognizable in both cafés—with no central database.
-- **Respectful filtering & privacy:** Automated bots (`[bot]`, `dependabot`, `renovate`, `github-actions`, etc.), organization accounts, and self-interactions are ignored, and you can exclude any handle via `excluded_collaborators`. Public visitor handles are stored in `.merge-cafe/state.json` only when `visitors: true`.
+- **Respectful filtering & privacy:** Automated bots (`[bot]`, `dependabot`, `renovate`, `github-actions`, etc.), organization accounts, and self-interactions are ignored, and you can exclude any handle via `excluded_collaborators`. Public visitor handles are stored in `.merge-cafe/state.json` only when `visitors: true` (removing a user prunes them from future state snapshots, though existing Git history keeps past commits). Live collaborator discovery currently reads the profile owner's public GitHub event feed.
 - **Decorative dialogue:** Minimal pixel speech bubbles (`LGTM!`, `Merged!`, `Coffee?`, `PR #1618`) are purely decorative animations, never presented as actual GitHub comments. Disable anytime with `show_bubbles: false` or `show_usernames: false`.
 
 ---
