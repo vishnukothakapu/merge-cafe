@@ -1,8 +1,8 @@
 name: 'Merge Café'
-description: 'Generate a living, animated pixel-art café SVG for your GitHub profile README powered by real public activity and collaborator visits.'
+description: 'Generate a living, animated pixel-art café SVG for your GitHub profile README powered by your activity and collaborators.'
 author: 'vishnukothakapu'
 branding:
-  icon: 'coffee'
+  icon: 'home'
   color: 'orange'
 
 inputs:
