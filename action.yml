@@ -1,0 +1,97 @@
+name: 'Merge Café'
+description: 'Generate a living, animated pixel-art café SVG for your GitHub profile README powered by real public activity and collaborator visits.'
+author: 'vishnukothakapu'
+branding:
+  icon: 'coffee'
+  color: 'orange'
+
+inputs:
+  username:
+    description: 'GitHub username to generate the café for.'
+    required: true
+  token:
+    description: 'GitHub token for API access (default GITHUB_TOKEN works out of the box for public REST data).'
+    required: false
+    default: ''
+  theme:
+    description: 'Visual theme: midnight, sakura, or forest.'
+    required: false
+    default: 'midnight'
+  pet:
+    description: 'Companion animal: cat, dog, rabbit, or none.'
+    required: false
+    default: 'cat'
+  weather:
+    description: 'Weather mode: auto, rain, clear, petals, fireflies, or mist.'
+    required: false
+    default: 'auto'
+  time_of_day:
+    description: 'Lighting mode: auto, night, dusk, day, or dawn.'
+    required: false
+    default: 'auto'
+  timezone:
+    description: 'IANA timezone used when time_of_day is auto.'
+    required: false
+    default: 'UTC'
+  cafe_name:
+    description: 'Optional custom café title for SVG accessibility metadata.'
+    required: false
+    default: ''
+  visitors:
+    description: 'Show real recent collaborators as visiting characters.'
+    required: false
+    default: 'true'
+  max_visitors:
+    description: 'Maximum visible collaborator visitors (0-3).'
+    required: false
+    default: '3'
+  show_usernames:
+    description: 'Display crisp pixel nameplates for visiting collaborators.'
+    required: false
+    default: 'true'
+  show_bubbles:
+    description: 'Display decorative minimal speech bubbles near visitors.'
+    required: false
+    default: 'true'
+  show_achievements:
+    description: 'Display permanent unlocked memory decorations inside the café.'
+    required: false
+    default: 'true'
+  show_caption:
+    description: 'Show a subtle username/state plaque at the top of the café.'
+    required: false
+    default: 'false'
+  animation:
+    description: 'Animation intensity: full, subtle, or static.'
+    required: false
+    default: 'full'
+  reduced_motion:
+    description: 'Disable animations for reduced-motion static output.'
+    required: false
+    default: 'false'
+  excluded_collaborators:
+    description: 'Comma-separated list of usernames to exclude from visiting.'
+    required: false
+    default: ''
+  output:
+    description: 'Output SVG path relative to repository root.'
+    required: false
+    default: 'merge-cafe.svg'
+  state_file:
+    description: 'Persistent state JSON path relative to repository root.'
+    required: false
+    default: '.merge-cafe/state.json'
+
+outputs:
+  changed:
+    description: 'Whether the SVG or state file changed.'
+  output:
+    description: 'Path to the generated SVG file.'
+  state:
+    description: 'Resolved activity state.'
+  size_bytes:
+    description: 'Generated SVG byte size.'
+
+runs:
+  using: 'node20'
+  main: 'packages/action/dist/index.cjs'

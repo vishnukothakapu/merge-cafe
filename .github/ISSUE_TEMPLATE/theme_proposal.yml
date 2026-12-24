@@ -1,0 +1,18 @@
+name: Theme Proposal
+description: Propose a new café theme (Coastal, Winter, Cyberpunk, Space, or original!).
+title: '[Theme]: '
+body:
+  - type: input
+    id: name
+    attributes:
+      label: Theme name
+      placeholder: Coastal Café
+    validations:
+      required: true
+  - type: textarea
+    id: vision
+    attributes:
+      label: Atmosphere, palette & environmental details
+      placeholder: Describe the exterior backdrop, lighting, weather, and cozy interior details.
+    validations:
+      required: true

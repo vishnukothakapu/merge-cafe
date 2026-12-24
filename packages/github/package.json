@@ -1,0 +1,23 @@
+{
+  "name": "@merge-cafe/github",
+  "version": "1.0.0",
+  "description": "GitHub public API client, collaborator selector, activity normalizer, and persistent state manager for Merge Café",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@merge-cafe/core": "workspace:*",
+    "zod": "^4.6.7"
+  }
+}

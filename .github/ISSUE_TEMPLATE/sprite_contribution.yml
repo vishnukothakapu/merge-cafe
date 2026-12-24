@@ -1,0 +1,23 @@
+name: Sprite Contribution
+description: Suggest or submit a new original pixel-art object, pet pose, drink, or decoration.
+title: '[Sprite]: '
+body:
+  - type: input
+    id: sprite_name
+    attributes:
+      label: Sprite name & placement
+      placeholder: Matcha teapot on espresso counter
+    validations:
+      required: true
+  - type: textarea
+    id: matrix
+    attributes:
+      label: Sprite matrix (optional)
+      render: text
+  - type: checkboxes
+    id: license
+    attributes:
+      label: Originality
+      options:
+        - label: This artwork is 100% original and safe to license under MIT.
+          required: true

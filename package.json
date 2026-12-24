@@ -1,0 +1,39 @@
+{
+  "name": "merge-cafe",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Your little corner of the internet, powered by GitHub. A living, animated pixel-art café for your GitHub profile README.",
+  "license": "MIT",
+  "author": "vishnukothakapu",
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0",
+    "pnpm": ">=9.0.0"
+  },
+  "scripts": {
+    "build": "pnpm -r build",
+    "build:core": "pnpm --filter @merge-cafe/core build",
+    "build:github": "pnpm --filter @merge-cafe/github build",
+    "build:cli": "pnpm --filter @merge-cafe/cli build",
+    "build:action": "pnpm --filter @merge-cafe/action build",
+    "build:playground": "pnpm --filter @merge-cafe/playground build",
+    "dev": "pnpm --filter @merge-cafe/playground dev",
+    "generate": "node packages/cli/dist/bin.js generate",
+    "preview": "node packages/cli/dist/bin.js preview",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "pnpm -r typecheck",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "esbuild": "^0.25.0",
+    "eslint": "^9.25.0",
+    "prettier": "^3.5.3",
+    "typescript": "^5.8.3",
+    "typescript-eslint": "^8.31.0",
+    "vitest": "^5.1.2"
+  }
+}

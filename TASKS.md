@@ -1,0 +1,35 @@
+# Merge Café — Tasks
+
+- [x] Inspect workspace and environment (Node v24.18.0, pnpm 12.10.1, git 2.55.0)
+- [x] Research reference projects (mochi-github, snk, github-readme-stats, metrics, gitanimals)
+- [x] Research GitHub README SVG rendering, Camo proxy, and GITHUB_TOKEN permissions
+- [x] Phase 1: Art & Rendering Engine
+  - [x] Monorepo setup (pnpm workspace, TypeScript strict, ESLint, Prettier, Vitest)
+  - [x] Pixel-art sprite compiler with greedy 2D rect merging into compact SVG paths
+  - [x] Palette system, deterministic PRNG, 3×5 bitmap font, XML escaping
+  - [x] Handcrafted sprite library (Bean mascot, animations, sleeping cat, café furniture, coffee gear, city skyline)
+  - [x] Flagship scene: Midnight Café (320×120 logical canvas, 143 KB)
+  - [x] Ambient animations (multi-depth rain, steam, blinking, clock, passing lights, rare events)
+  - [x] Visual inspection & 3 genuine refinement passes in headless Chromium
+- [x] Phase 2: GitHub Intelligence
+  - [x] GitHub REST + GraphQL client (timeouts, retries, rate-limit handling, Zod validation)
+  - [x] Activity normalization & personal baseline state machine (7 states)
+  - [x] Deterministic collaborator character generator & visit seating
+  - [x] Bot/spam/self filtering and exclusion list
+  - [x] Achievement registry (12 memories) & versioned `.merge-cafe/state.json` persistence
+- [x] Phase 3: Distribution
+  - [x] Local CLI (`generate`, `preview`, `fixtures`) with 9 deterministic fixtures
+  - [x] Reusable GitHub Action (`action.yml` + bundled `packages/action/dist/index.cjs`)
+  - [x] Concurrency-safe workflow template & atomic file writes
+- [x] Phase 4: Personalization
+  - [x] Sakura Café theme (distinct blossoms, lanterns, spring twilight, 170 KB)
+  - [x] Forest Café theme (distinct pine canopy, moss, fireflies, cabin interior, 168 KB)
+  - [x] Companions: Cat, Dog, Rabbit, None
+  - [x] Weather modes, day/night modes, customization options
+- [x] Phase 5: Public Launch Preparation
+  - [x] Interactive Playground web app (Vite + React + Tailwind + live @merge-cafe/core)
+  - [x] Example SVGs generated and measured (126–170 KB, well under 500 KB target)
+  - [x] Automated unit & integration tests (core, github, XML safety, security)
+  - [x] Open-source docs (README, CONTRIBUTING, SECURITY, CODE_OF_CONDUCT, templates, guides)
+  - [x] CI/demo/release workflows
+  - [x] Full verification (install, build, typecheck, lint, test)

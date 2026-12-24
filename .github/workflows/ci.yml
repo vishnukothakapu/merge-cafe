@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - run: pnpm format:check
+      - run: pnpm test
+      - run: pnpm build
+      - name: Verify demo SVG generation and size budget
+        run: |
+          node packages/cli/dist/bin.js generate --demo --fixture active --theme midnight --out /tmp/midnight.svg
+          node packages/cli/dist/bin.js generate --demo --fixture collaborators --theme sakura --pet rabbit --out /tmp/sakura.svg
+          node packages/cli/dist/bin.js generate --demo --fixture inactive --theme forest --pet dog --out /tmp/forest.svg
+          for f in /tmp/midnight.svg /tmp/sakura.svg /tmp/forest.svg; do
+            size=$(wc -c < "$f")
+            echo "$f: $size bytes"
+            test "$size" -lt 512000
+          done
+      - name: Check bundled action artifact is up to date
+        run: git diff --exit-code packages/action/dist/index.cjs

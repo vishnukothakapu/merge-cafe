@@ -1,0 +1,26 @@
+{
+  "name": "@merge-cafe/cli",
+  "version": "1.0.0",
+  "description": "Local CLI for generating, previewing, and validating Merge Café SVGs",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "merge-cafe": "./dist/bin.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@merge-cafe/core": "workspace:*",
+    "@merge-cafe/github": "workspace:*"
+  }
+}

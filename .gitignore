@@ -1,0 +1,9 @@
+node_modules
+dist
+.DS_Store
+*.log
+coverage
+apps/playground/dist
+tests/screenshots
+.env
+.env.local

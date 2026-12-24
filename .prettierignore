@@ -1,0 +1,9 @@
+node_modules
+dist
+dist-types
+apps/playground/dist
+packages/action/dist
+examples
+tests/screenshots
+pnpm-lock.yaml
+pnpm-workspace.yaml
