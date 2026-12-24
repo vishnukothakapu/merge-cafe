@@ -59,7 +59,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add merge-cafe.svg .merge-cafe/state.json
           git commit -m "chore(merge-cafe): update café scene"
-          git pull --rebase || true
+          git pull --rebase --autostash
           git push
 ```
 
@@ -124,26 +124,29 @@ When real developers review your pull requests, merge work, or contribute to you
 
 ## Configuration
 
-| Option                   | Type      | Default                  | Description                                            | Example                       |
-| :----------------------- | :-------- | :----------------------- | :----------------------------------------------------- | :---------------------------- |
-| `username`               | `string`  | _(required)_             | GitHub username                                        | `vishnukothakapu`             |
-| `token`                  | `string`  | `""`                     | GitHub token (`GITHUB_TOKEN` works for public REST)    | `${{ secrets.GITHUB_TOKEN }}` |
-| `theme`                  | `string`  | `midnight`               | `midnight`, `sakura`, or `forest`                      | `sakura`                      |
-| `pet`                    | `string`  | `cat`                    | `cat`, `dog`, `rabbit`, or `none`                      | `rabbit`                      |
-| `weather`                | `string`  | `auto`                   | `auto`, `rain`, `clear`, `petals`, `fireflies`, `mist` | `rain`                        |
-| `time_of_day`            | `string`  | `auto`                   | `auto`, `night`, `dusk`, `day`, `dawn`                 | `dusk`                        |
-| `timezone`               | `string`  | `UTC`                    | IANA timezone for `time_of_day: auto`                  | `Asia/Tokyo`                  |
-| `visitors`               | `boolean` | `true`                   | Show real collaborators visiting the café              | `true`                        |
-| `max_visitors`           | `number`  | `3`                      | Maximum simultaneous visitors (`0`–`3`)                | `2`                           |
-| `show_usernames`         | `boolean` | `true`                   | Render pixel nameplates for visitors                   | `true`                        |
-| `show_bubbles`           | `boolean` | `true`                   | Render decorative mini speech bubbles                  | `false`                       |
-| `show_achievements`      | `boolean` | `true`                   | Display unlocked memory decorations                    | `true`                        |
-| `show_caption`           | `boolean` | `false`                  | Show subtle owner/state plaque                         | `false`                       |
-| `animation`              | `string`  | `full`                   | `full`, `subtle`, or `static`                          | `subtle`                      |
-| `reduced_motion`         | `boolean` | `false`                  | Emit static reduced-motion output                      | `false`                       |
-| `excluded_collaborators` | `string`  | `""`                     | Comma-separated handles to exclude                     | `alice,bob`                   |
-| `output`                 | `string`  | `merge-cafe.svg`         | Output SVG path relative to repo root                  | `assets/cafe.svg`             |
-| `state_file`             | `string`  | `.merge-cafe/state.json` | Versioned memory state JSON path                       | `.merge-cafe/state.json`      |
+| Option                   | Type      | Default                  | Description                                               | Example                       |
+| :----------------------- | :-------- | :----------------------- | :-------------------------------------------------------- | :---------------------------- |
+| `username`               | `string`  | _(required)_             | GitHub username                                           | `vishnukothakapu`             |
+| `token`                  | `string`  | `""`                     | GitHub token (`GITHUB_TOKEN` works for public REST)       | `${{ secrets.GITHUB_TOKEN }}` |
+| `theme`                  | `string`  | `midnight`               | `midnight`, `sakura`, or `forest`                         | `sakura`                      |
+| `pet`                    | `string`  | `cat`                    | `cat`, `dog`, `rabbit`, or `none`                         | `rabbit`                      |
+| `weather`                | `string`  | `auto`                   | `auto`, `rain`, `clear`, `petals`, `fireflies`, `mist`    | `rain`                        |
+| `time_of_day`            | `string`  | `auto`                   | `auto`, `night`, `dusk`, `day`, `dawn`                    | `dusk`                        |
+| `timezone`               | `string`  | `UTC`                    | IANA timezone for `time_of_day: auto`                     | `Asia/Tokyo`                  |
+| `visitors`               | `boolean` | `true`                   | Show real collaborators visiting the café                 | `true`                        |
+| `max_visitors`           | `number`  | `3`                      | Maximum simultaneous visitors (`0`–`3`)                   | `2`                           |
+| `show_usernames`         | `boolean` | `true`                   | Render pixel nameplates for visitors                      | `true`                        |
+| `show_bubbles`           | `boolean` | `true`                   | Render decorative mini speech bubbles                     | `false`                       |
+| `show_achievements`      | `boolean` | `true`                   | Display unlocked memory decorations                       | `true`                        |
+| `show_caption`           | `boolean` | `false`                  | Show subtle owner/state plaque                            | `false`                       |
+| `animation`              | `string`  | `full`                   | `full`, `subtle`, or `static`                             | `subtle`                      |
+| `reduced_motion`         | `boolean` | `false`                  | Emit static reduced-motion output                         | `false`                       |
+| `excluded_collaborators` | `string`  | `""`                     | Comma-separated handles to exclude                        | `alice,bob`                   |
+| `hair_style`             | `string`  | `""`                     | `short`, `bob`, `spiky`, `wavy`, `bun`, `curly`           | `bun`                         |
+| `outfit_style`           | `string`  | `""`                     | `hoodie`, `apron`, `sweater`, `cardigan`, `jacket`        | `hoodie`                      |
+| `accessory`              | `string`  | `""`                     | `none`, `glasses`, `beanie`, `cap`, `scarf`, `headphones` | `glasses`                     |
+| `output`                 | `string`  | `merge-cafe.svg`         | Output SVG path relative to repo root                     | `assets/cafe.svg`             |
+| `state_file`             | `string`  | `.merge-cafe/state.json` | Versioned memory state JSON path                          | `.merge-cafe/state.json`      |
 
 ---
 

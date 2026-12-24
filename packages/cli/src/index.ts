@@ -12,7 +12,7 @@ import {
   atomicWriteFile,
   DEFAULT_STATE_PATH,
   fetchGitHubActivity,
-  loadPersistentState,
+  loadPersistentStateDetailed,
   mergePersistentState,
   savePersistentState,
 } from '@merge-cafe/github';
@@ -131,9 +131,28 @@ export async function runCli(argv: readonly string[]): Promise<number> {
   const showAchievements = flags['no-achievements'] ? false : true;
   const statePath =
     typeof flags['state-file'] === 'string' ? flags['state-file'] : DEFAULT_STATE_PATH;
+  const outPath = path.resolve(
+    typeof flags.out === 'string'
+      ? flags.out
+      : command === 'preview'
+        ? 'preview.html'
+        : 'merge-cafe.svg'
+  );
+  const resolvedStatePath = path.resolve(statePath);
+  if (!isDemo && outPath === resolvedStatePath) {
+    throw new Error(`--out and --state-file cannot point to the same path: ${outPath}`);
+  }
 
-  const previousState = isDemo ? null : await loadPersistentState(statePath);
+  let previousState = null;
+  if (!isDemo) {
+    const loaded = await loadPersistentStateDetailed(resolvedStatePath);
+    if (loaded.status === 'corrupted') {
+      throw new Error(`Refusing to overwrite corrupted state file: ${loaded.error}`);
+    }
+    previousState = loaded.status === 'ok' ? loaded.state : null;
+  }
 
+  const now = new Date();
   let activity = isDemo
     ? structuredClone(getFixture(fixtureName))
     : await fetchGitHubActivity({
@@ -141,6 +160,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         token: process.env.GITHUB_TOKEN || process.env.GH_TOKEN,
         maxVisitors,
         previousState,
+        now,
         logger: (m) => console.warn(`[merge-cafe] ${m}`),
       });
 
@@ -154,28 +174,25 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     }
   }
 
-  const result = renderCafeSvg(activity, {
-    username: requestedUsername,
-    theme,
-    pet,
-    weather,
-    timeOfDay,
-    visitors: visitorsEnabled,
-    maxVisitors,
-    showUsernames,
-    showBubbles,
-    showAchievements,
-    animation,
-    reducedMotion: Boolean(flags['reduced-motion']),
-    showCaption: Boolean(flags.caption),
-  });
-
-  const outPath = path.resolve(
-    typeof flags.out === 'string'
-      ? flags.out
-      : command === 'preview'
-        ? 'preview.html'
-        : 'merge-cafe.svg'
+  const effectiveActivity = visitorsEnabled ? activity : { ...activity, collaborators: [] };
+  const result = renderCafeSvg(
+    effectiveActivity,
+    {
+      username: requestedUsername,
+      theme,
+      pet,
+      weather,
+      timeOfDay,
+      visitors: visitorsEnabled,
+      maxVisitors,
+      showUsernames,
+      showBubbles,
+      showAchievements,
+      animation,
+      reducedMotion: Boolean(flags['reduced-motion']),
+      showCaption: Boolean(flags.caption),
+    },
+    { now }
   );
 
   if (command === 'preview' || outPath.endsWith('.html')) {
@@ -183,8 +200,10 @@ export async function runCli(argv: readonly string[]): Promise<number> {
   } else {
     await atomicWriteFile(outPath, result.svg);
     if (!isDemo && flags['save-state'] !== false) {
-      const nextState = mergePersistentState(previousState, activity);
-      await savePersistentState(statePath, nextState);
+      const nextState = mergePersistentState(previousState, effectiveActivity, undefined, {
+        persistCollaborators: visitorsEnabled,
+      });
+      await savePersistentState(resolvedStatePath, nextState);
     }
   }
 

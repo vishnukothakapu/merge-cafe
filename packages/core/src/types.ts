@@ -87,6 +87,7 @@ export const CollaboratorSchema = z.object({
   significance: z.number().nonnegative().default(1),
   referenceLabel: z.string().max(16).optional(),
   bubbleText: z.string().max(14).optional(),
+  interactionIds: z.array(z.string().max(80)).max(25).optional(),
 });
 export type Collaborator = z.infer<typeof CollaboratorSchema>;
 
@@ -128,15 +129,20 @@ export const NormalizedActivitySchema = z.object({
   recentCommits: z.number().int().nonnegative().default(0),
   recentPullRequests: z.number().int().nonnegative().default(0),
   mergedPullRequests: z.number().int().nonnegative().default(0),
+  authoredMergedPullRequests: z.number().int().nonnegative().optional(),
   pullRequestReviews: z.number().int().nonnegative().default(0),
   issuesOpened: z.number().int().nonnegative().default(0),
   issuesClosed: z.number().int().nonnegative().default(0),
   recentReleases: z.number().int().nonnegative().default(0),
   totalReleases: z.number().int().nonnegative().default(0),
   externalContributions: z.number().int().nonnegative().default(0),
+  authoredExternalPullRequests: z.number().int().nonnegative().optional(),
+  externalPushes: z.number().int().nonnegative().optional(),
+  externalReviews: z.number().int().nonnegative().optional(),
   contributorCount: z.number().int().nonnegative().default(0),
   organizationsContributed: z.number().int().nonnegative().default(0),
   daysSinceLastActivity: z.number().nonnegative().default(0),
+  lastWorkEventAt: z.string().optional(),
   dailyAverageBaseline: z.number().nonnegative().default(2),
   todayActivityScore: z.number().nonnegative().default(0),
   topLanguages: z.array(z.string().max(24)).max(8).default([]),
@@ -189,23 +195,29 @@ export type MergeCafeConfigInput = z.input<typeof MergeCafeConfigSchema>;
 export const PersistentStateSchema = z.object({
   schemaVersion: z.literal(1),
   username: z.string().min(1).max(39),
+  userId: z.number().int().positive().optional(),
   lastUpdated: z.string(),
   lastActivityAt: z.string().optional(),
   lastState: ActivityStateSchema.optional(),
   achievements: z.array(UnlockedAchievementSchema),
   frequentCollaborators: z.record(z.string().max(39), z.number().int().nonnegative()).default({}),
+  seenInteractionIds: z.array(z.string().max(80)).max(500).default([]),
   metrics: z
     .object({
       peakStars: z.number().int().nonnegative().default(0),
       totalMergedPrsSeen: z.number().int().nonnegative().default(0),
       totalReleasesSeen: z.number().int().nonnegative().default(0),
       dailyBaselineHistory: z.array(z.number().nonnegative()).max(90).default([]),
+      dailyBaselineByDate: z
+        .record(z.string().regex(/^\d{4}-\d{2}-\d{2}$/), z.number().nonnegative())
+        .default({}),
     })
     .default({
       peakStars: 0,
       totalMergedPrsSeen: 0,
       totalReleasesSeen: 0,
       dailyBaselineHistory: [],
+      dailyBaselineByDate: {},
     }),
 });
 export type PersistentState = z.infer<typeof PersistentStateSchema>;

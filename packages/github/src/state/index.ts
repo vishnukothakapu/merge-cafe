@@ -5,15 +5,73 @@ import { PersistentStateSchema } from '@merge-cafe/core';
 
 export const DEFAULT_STATE_PATH = '.merge-cafe/state.json';
 
-export async function loadPersistentState(filePath: string): Promise<PersistentState | null> {
+export type LoadStateResult =
+  | { status: 'ok'; state: PersistentState }
+  | { status: 'missing' }
+  | { status: 'corrupted'; error: string };
+
+/**
+ * Strictly distinguishes missing state files from corrupted/incompatible JSON
+ * so permanent memories are never silently overwritten on parse errors.
+ */
+export async function loadPersistentStateDetailed(filePath: string): Promise<LoadStateResult> {
+  let raw: string;
   try {
-    const raw = await readFile(filePath, 'utf8');
-    const parsed: unknown = JSON.parse(raw);
-    const result = PersistentStateSchema.safeParse(parsed);
-    if (result.success) return result.data;
-    return null;
-  } catch {
-    return null;
+    raw = await readFile(filePath, 'utf8');
+  } catch (err) {
+    if (err && typeof err === 'object' && 'code' in err && err.code === 'ENOENT') {
+      return { status: 'missing' };
+    }
+    return {
+      status: 'corrupted',
+      error: err instanceof Error ? err.message : 'Unable to read state file',
+    };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    return {
+      status: 'corrupted',
+      error: `Invalid JSON in state file: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  const result = PersistentStateSchema.safeParse(parsed);
+  if (!result.success) {
+    return {
+      status: 'corrupted',
+      error: `Incompatible state schema in ${filePath}`,
+    };
+  }
+
+  return { status: 'ok', state: result.data };
+}
+
+export async function loadPersistentState(filePath: string): Promise<PersistentState | null> {
+  const res = await loadPersistentStateDetailed(filePath);
+  return res.status === 'ok' ? res.state : null;
+}
+
+export function assertStateOwnership(
+  previous: PersistentState | null,
+  ownerUsername: string,
+  ownerUserId?: number
+): void {
+  if (!previous) return;
+  if (previous.userId !== undefined && ownerUserId !== undefined) {
+    if (previous.userId !== ownerUserId) {
+      throw new Error(
+        `State file belongs to GitHub user ID ${previous.userId} (${previous.username}), not ${ownerUserId} (${ownerUsername}). Refusing to transfer achievements.`
+      );
+    }
+    return;
+  }
+  if (previous.username.toLowerCase() !== ownerUsername.toLowerCase()) {
+    throw new Error(
+      `State file belongs to "${previous.username}", not "${ownerUsername}". Refusing to transfer achievements.`
+    );
   }
 }
 
@@ -21,21 +79,49 @@ export function mergePersistentState(
   previous: PersistentState | null,
   activity: NormalizedActivity,
   nowIso?: string,
-  options?: { persistCollaborators?: boolean }
+  options?: { persistCollaborators?: boolean; excludedCollaborators?: readonly string[] }
 ): PersistentState {
+  assertStateOwnership(previous, activity.username, activity.userId);
+
   const timestamp = nowIso ?? activity.fetchedAt;
   const currentDay = timestamp.slice(0, 10);
-  const prevDay = previous?.lastUpdated?.slice(0, 10);
   const persistCollabs = options?.persistCollaborators ?? true;
-  const freq: Record<string, number> = persistCollabs
-    ? { ...(previous?.frequentCollaborators ?? {}) }
-    : {};
-  // Deduplicate per-day so repeated 6-hour cron runs don't falsely inflate collaborator counts
-  const isNewDay = !prevDay || prevDay !== currentDay;
-  if (persistCollabs && isNewDay) {
+  const excludedSet = new Set(
+    (options?.excludedCollaborators ?? []).map((u) => u.toLowerCase().trim()).filter(Boolean)
+  );
+
+  // Event-ID-based deduplication so polling the same review across days counts ONCE!
+  const seenIds = new Set<string>(persistCollabs ? (previous?.seenInteractionIds ?? []) : []);
+  const freq: Record<string, number> = {};
+  if (persistCollabs) {
+    for (const [handle, count] of Object.entries(previous?.frequentCollaborators ?? {})) {
+      if (!excludedSet.has(handle.toLowerCase())) {
+        freq[handle] = count;
+      }
+    }
     for (const collab of activity.collaborators) {
       const key = collab.username.toLowerCase();
-      freq[key] = (freq[key] ?? 0) + 1;
+      if (excludedSet.has(key)) continue;
+      const ids = collab.interactionIds ?? [];
+      if (ids.length > 0) {
+        let addedCount = 0;
+        for (const id of ids) {
+          if (!seenIds.has(id)) {
+            seenIds.add(id);
+            addedCount += 1;
+          }
+        }
+        if (addedCount > 0) {
+          freq[key] = (freq[key] ?? 0) + addedCount;
+        }
+      } else {
+        // Fallback for synthetic demo fixtures without event IDs: stable composite key
+        const fallbackId = `syn:${key}:${collab.interactionType}:${collab.lastInteractionAt ?? currentDay}`;
+        if (!seenIds.has(fallbackId)) {
+          seenIds.add(fallbackId);
+          freq[key] = (freq[key] ?? 0) + 1;
+        }
+      }
     }
   }
 
@@ -44,11 +130,18 @@ export function mergePersistentState(
     totalMergedPrsSeen: 0,
     totalReleasesSeen: 0,
     dailyBaselineHistory: [],
+    dailyBaselineByDate: {},
   };
 
-  const baselineHistory = [...prevMetrics.dailyBaselineHistory, activity.todayActivityScore].slice(
-    -90
-  );
+  // Date-keyed 90-day baseline (update current UTC day in place -> zero duplicate same-day commits!)
+  const byDate: Record<string, number> = { ...(prevMetrics.dailyBaselineByDate ?? {}) };
+  byDate[currentDay] = Math.max(byDate[currentDay] ?? 0, activity.todayActivityScore);
+  const sortedDates = Object.keys(byDate).sort().slice(-90);
+  const trimmedByDate: Record<string, number> = {};
+  for (const d of sortedDates) {
+    trimmedByDate[d] = byDate[d]!;
+  }
+  const baselineHistory = sortedDates.map((d) => trimmedByDate[d]!);
 
   // Merge achievements preserving earliest unlock metadata
   const achMap = new Map((previous?.achievements ?? []).map((a) => [a.id, a] as const));
@@ -58,19 +151,37 @@ export function mergePersistentState(
     }
   }
 
+  // Track real work event timestamp, NOT workflow execution timestamp!
+  let nextLastActivityAt = previous?.lastActivityAt;
+  if (activity.lastWorkEventAt) {
+    const prevMs = previous?.lastActivityAt ? Date.parse(previous.lastActivityAt) : 0;
+    const candMs = Date.parse(activity.lastWorkEventAt);
+    if (!Number.isNaN(candMs) && candMs > (Number.isNaN(prevMs) ? 0 : prevMs)) {
+      nextLastActivityAt = activity.lastWorkEventAt;
+    }
+  }
+
+  const mergedPrsSeen = Math.max(
+    prevMetrics.totalMergedPrsSeen,
+    activity.authoredMergedPullRequests ?? 0
+  );
+
   return {
     schemaVersion: 1,
     username: activity.username,
+    userId: activity.userId ?? previous?.userId,
     lastUpdated: timestamp,
-    lastActivityAt: activity.daysSinceLastActivity <= 1 ? timestamp : previous?.lastActivityAt,
+    lastActivityAt: nextLastActivityAt,
     lastState: activity.activityState,
     achievements: [...achMap.values()],
     frequentCollaborators: freq,
+    seenInteractionIds: [...seenIds].slice(-500),
     metrics: {
       peakStars: Math.max(prevMetrics.peakStars, activity.totalStars),
-      totalMergedPrsSeen: Math.max(prevMetrics.totalMergedPrsSeen, activity.mergedPullRequests),
+      totalMergedPrsSeen: mergedPrsSeen,
       totalReleasesSeen: Math.max(prevMetrics.totalReleasesSeen, activity.totalReleases),
       dailyBaselineHistory: baselineHistory,
+      dailyBaselineByDate: trimmedByDate,
     },
   };
 }

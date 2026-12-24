@@ -141,8 +141,14 @@ describe('@merge-cafe/github state persistence', () => {
       loaded?.frequentCollaborators['mei-tanaka']
     );
 
-    // Next-day run SHOULD increment frequentCollaborators
-    const nextDay = mergePersistentState(loaded, DEMO_FIXTURES.active, '2026-12-25T12:00:00.000Z');
+    // Distinct new interaction ID on a later day SHOULD increment frequentCollaborators
+    const nextDayActivity = {
+      ...DEMO_FIXTURES.active,
+      collaborators: DEMO_FIXTURES.active.collaborators.map((c) =>
+        c.username === 'mei-tanaka' ? { ...c, interactionIds: ['ev:new-review-999'] } : c
+      ),
+    };
+    const nextDay = mergePersistentState(loaded, nextDayActivity, '2026-12-25T12:00:00.000Z');
     expect(nextDay.frequentCollaborators['mei-tanaka']).toBe(
       (loaded?.frequentCollaborators['mei-tanaka'] ?? 0) + 1
     );
@@ -285,6 +291,7 @@ describe('@merge-cafe/github mocked API integration', () => {
               type: 'PullRequestEvent',
               created_at: '2026-12-23T10:00:00Z',
               repo: { name: 'kubernetes/kubernetes' },
+              org: { id: 13629408, login: 'kubernetes' },
               payload: {
                 action: 'opened',
                 pull_request: {

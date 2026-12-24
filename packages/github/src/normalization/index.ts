@@ -24,6 +24,7 @@ export interface ActivityClassificationInput {
   dailyAverageBaseline: number;
   todayActivityScore: number;
   previousDaysSinceActivity?: number;
+  isReturning?: boolean;
   collaborators: readonly Collaborator[];
   hasRecentCollaboration?: boolean;
 }
@@ -42,11 +43,13 @@ export function classifyActivityState(input: ActivityClassificationInput): Activ
     input.mergedPullRequests > 0 ||
     input.recentReleases > 0;
 
-  // Returning warmly after a gentle break (>= 7 days away)
+  // Returning warmly after a genuine break between real work events (>= 7 days gap)
   if (
     hasRecentWork &&
-    input.previousDaysSinceActivity !== undefined &&
-    input.previousDaysSinceActivity >= 7
+    (input.isReturning === true ||
+      (input.isReturning === undefined &&
+        input.previousDaysSinceActivity !== undefined &&
+        input.previousDaysSinceActivity >= 7))
   ) {
     return 'RETURNING';
   }
@@ -99,7 +102,9 @@ export function evaluateAchievements(
   metrics: {
     totalStars: number;
     mergedPullRequests: number;
+    authoredMergedPullRequests?: number;
     externalContributions: number;
+    authoredExternalPullRequests?: number;
     totalReleases: number;
     contributorCount: number;
     organizationsContributed: number;
@@ -124,10 +129,12 @@ export function evaluateAchievements(
   };
 
   const peakStars = Math.max(metrics.totalStars, existingState?.metrics.peakStars ?? 0);
-  if (metrics.mergedPullRequests > 0 || (existingState?.metrics.totalMergedPrsSeen ?? 0) > 0) {
+  const authoredMerges = metrics.authoredMergedPullRequests ?? metrics.mergedPullRequests;
+  if (authoredMerges > 0 || (existingState?.metrics.totalMergedPrsSeen ?? 0) > 0) {
     unlock('first_merged_pr', 'historical');
   }
-  if (metrics.externalContributions > 0) unlock('first_external_pr', 'historical');
+  const authoredExtPrs = metrics.authoredExternalPullRequests ?? metrics.externalContributions;
+  if (authoredExtPrs > 0) unlock('first_external_pr', 'historical');
   if (metrics.totalReleases > 0 || (existingState?.metrics.totalReleasesSeen ?? 0) > 0) {
     unlock('first_release', 'historical');
   }

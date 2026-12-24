@@ -73,6 +73,18 @@ inputs:
     description: 'Comma-separated list of usernames to exclude from visiting.'
     required: false
     default: ''
+  hair_style:
+    description: 'Owner hair style: short, bob, spiky, wavy, bun, or curly.'
+    required: false
+    default: ''
+  outfit_style:
+    description: 'Owner outfit style: hoodie, apron, sweater, cardigan, or jacket.'
+    required: false
+    default: ''
+  accessory:
+    description: 'Owner accessory: none, glasses, beanie, cap, scarf, or headphones.'
+    required: false
+    default: ''
   output:
     description: 'Output SVG path relative to repository root.'
     required: false

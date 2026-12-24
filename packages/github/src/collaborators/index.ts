@@ -43,6 +43,7 @@ export interface RawCollaboratorInteraction {
   interactionType: Collaborator['interactionType'];
   occurredAt?: string;
   referenceLabel?: string;
+  interactionId?: string;
 }
 
 const INTERACTION_WEIGHT: Record<Collaborator['interactionType'], number> = {
@@ -81,6 +82,7 @@ export function selectCollaborators(
       count: number;
       score: number;
       referenceLabel?: string;
+      interactionIds: Set<string>;
     }
   >();
 
@@ -99,6 +101,8 @@ export function selectCollaborators(
 
     const existing = aggregated.get(lower);
     if (!existing) {
+      const ids = new Set<string>();
+      if (item.interactionId) ids.add(item.interactionId.slice(0, 80));
       aggregated.set(lower, {
         username: cleanName,
         id: item.id,
@@ -108,8 +112,10 @@ export function selectCollaborators(
         count: 1,
         score: weight,
         referenceLabel: item.referenceLabel,
+        interactionIds: ids,
       });
     } else {
+      if (item.interactionId) existing.interactionIds.add(item.interactionId.slice(0, 80));
       existing.count += 1;
       existing.score += weight * 0.65;
       if (item.id && !existing.id) existing.id = item.id;
@@ -135,5 +141,7 @@ export function selectCollaborators(
       interactionCount: entry.count,
       significance: Number(entry.score.toFixed(2)),
       referenceLabel: entry.referenceLabel?.slice(0, 16),
+      interactionIds:
+        entry.interactionIds.size > 0 ? [...entry.interactionIds].slice(-25) : undefined,
     }));
 }

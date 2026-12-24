@@ -81,7 +81,13 @@ function loadInitialState(): PlaygroundState {
     ].includes(params.get('state') ?? '')
       ? params.get('state')
       : DEFAULTS.state) as ActivityState,
-    visitors: Math.max(0, Math.min(3, Number(params.get('visitors') ?? DEFAULTS.visitors))),
+    visitors: (() => {
+      const raw = params.get('visitors');
+      if (raw === null) return DEFAULTS.visitors;
+      const n = Number.parseInt(raw, 10);
+      if (!Number.isFinite(n)) return DEFAULTS.visitors;
+      return Math.max(0, Math.min(3, n));
+    })(),
     animation: (['full', 'subtle', 'static'].includes(params.get('anim') ?? '')
       ? params.get('anim')
       : DEFAULTS.animation) as AnimationIntensity,
@@ -89,9 +95,19 @@ function loadInitialState(): PlaygroundState {
     showBubbles: params.get('bubbles') !== '0',
     showAchievements: params.get('ach') !== '0',
     allAchievements: params.get('allAch') === '1',
-    hairStyle: (params.get('hair') as HairStyle) || DEFAULTS.hairStyle,
-    outfitStyle: (params.get('outfit') as OutfitStyle) || DEFAULTS.outfitStyle,
-    accessory: (params.get('acc') as Accessory) || DEFAULTS.accessory,
+    hairStyle: (['short', 'bob', 'spiky', 'wavy', 'bun', 'curly'].includes(params.get('hair') ?? '')
+      ? params.get('hair')
+      : DEFAULTS.hairStyle) as HairStyle,
+    outfitStyle: (['hoodie', 'apron', 'sweater', 'cardigan', 'jacket'].includes(
+      params.get('outfit') ?? ''
+    )
+      ? params.get('outfit')
+      : DEFAULTS.outfitStyle) as OutfitStyle,
+    accessory: (['none', 'glasses', 'beanie', 'cap', 'scarf', 'headphones'].includes(
+      params.get('acc') ?? ''
+    )
+      ? params.get('acc')
+      : DEFAULTS.accessory) as Accessory,
     previewSurface: params.get('surface') === 'light' ? 'light' : 'dark',
   };
 }
@@ -194,6 +210,9 @@ jobs:
           show_bubbles: ${cfg.showBubbles}
           show_achievements: ${cfg.showAchievements}
           animation: ${cfg.animation}
+          hair_style: ${cfg.hairStyle}
+          outfit_style: ${cfg.outfitStyle}
+          accessory: ${cfg.accessory}
           token: \${{ secrets.GITHUB_TOKEN }}
       - name: Commit updated café
         if: steps.cafe.outputs.changed == 'true'
@@ -202,7 +221,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add merge-cafe.svg .merge-cafe/state.json
           git commit -m "chore(merge-cafe): update café scene"
-          git pull --rebase || true
+          git pull --rebase --autostash
           git push`;
 
   const readmeMarkdown = `![${safeUser}'s Merge Café](./merge-cafe.svg)`;

@@ -2,9 +2,12 @@ import { readFile } from 'node:fs/promises';
 import { appendFileSync } from 'node:fs';
 import path from 'node:path';
 import {
+  AccessorySchema,
   AnimationIntensitySchema,
   CompanionIdSchema,
+  HairStyleSchema,
   MergeCafeConfigSchema,
+  OutfitStyleSchema,
   renderCafeSvg,
   ThemeIdSchema,
   TimeOfDaySchema,
@@ -14,7 +17,7 @@ import {
   atomicWriteFile,
   DEFAULT_STATE_PATH,
   fetchGitHubActivity,
-  loadPersistentState,
+  loadPersistentStateDetailed,
   mergePersistentState,
   savePersistentState,
 } from '@merge-cafe/github';
@@ -104,8 +107,28 @@ async function main(): Promise<void> {
         .filter(Boolean)
     : [];
 
+  // BUG 16: Character appearance parity with Playground
+  const hairRaw = getInput('hair_style', '');
+  const outfitRaw = getInput('outfit_style', '');
+  const accRaw = getInput('accessory', '');
+  const character =
+    hairRaw || outfitRaw || accRaw
+      ? {
+          hairStyle: hairRaw ? HairStyleSchema.parse(hairRaw) : undefined,
+          outfitStyle: outfitRaw ? OutfitStyleSchema.parse(outfitRaw) : undefined,
+          accessory: accRaw ? AccessorySchema.parse(accRaw) : undefined,
+        }
+      : undefined;
+
   const outputPath = resolveSafePath(getInput('output', 'merge-cafe.svg'), 'merge-cafe.svg');
   const statePath = resolveSafePath(getInput('state_file', DEFAULT_STATE_PATH), DEFAULT_STATE_PATH);
+
+  // BUG 17: Reject conflicting output and state_file paths before any writes
+  if (path.resolve(outputPath) === path.resolve(statePath)) {
+    throw new Error(
+      `output and state_file cannot point to the same path: ${path.relative(process.cwd(), outputPath)}`
+    );
+  }
 
   const config = MergeCafeConfigSchema.parse({
     username,
@@ -123,12 +146,19 @@ async function main(): Promise<void> {
     showCaption,
     animation,
     reducedMotion,
+    character,
     excludedCollaborators,
   });
 
-  const previousState = await loadPersistentState(statePath);
+  // BUG 09: Strictly fail on corrupted/incompatible state instead of silently wiping memories!
+  const loaded = await loadPersistentStateDetailed(statePath);
+  if (loaded.status === 'corrupted') {
+    throw new Error(`Refusing to overwrite corrupted state file: ${loaded.error}`);
+  }
+  const previousState = loaded.status === 'ok' ? loaded.state : null;
   const existingSvg = await readExistingSvg(outputPath);
 
+  const now = new Date();
   let activity;
   try {
     activity = await fetchGitHubActivity({
@@ -137,37 +167,49 @@ async function main(): Promise<void> {
       excludedCollaborators: config.excludedCollaborators,
       maxVisitors: config.maxVisitors,
       previousState,
+      now,
       logger: (msg) => console.log(`[merge-cafe] ${msg}`),
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
+    if (message.includes('Refusing to transfer achievements')) {
+      throw err;
+    }
     console.warn(`[merge-cafe] GitHub API fetch failed: ${message}`);
     if (existingSvg) {
       console.log('[merge-cafe] Preserving previous valid SVG to avoid empty fallback.');
       setOutput('changed', 'false');
       setOutput('output', path.relative(process.cwd(), outputPath));
+      if (previousState?.lastState) setOutput('state', previousState.lastState);
+      setOutput('size_bytes', String(Buffer.byteLength(existingSvg, 'utf8')));
       return;
     }
     throw err;
   }
 
-  // Guard against partial API failures (e.g. profile 200 but repos & events 403/500)
+  // BUG 07: Require activity data (restEvents or graphqlCalendar), not just repos metadata!
   const dc = activity.dataCompleteness;
-  const essentialDataUnavailable = Boolean(
-    dc && !dc.repos && !dc.restEvents && !dc.graphqlCalendar
-  );
-  if (essentialDataUnavailable && existingSvg) {
-    console.warn(
-      '[merge-cafe] Essential activity endpoints unavailable (repos/events/calendar); preserving previous valid SVG.'
+  const activityDataUnavailable = Boolean(dc && !dc.restEvents && !dc.graphqlCalendar);
+  if (activityDataUnavailable) {
+    if (existingSvg) {
+      console.warn(
+        '[merge-cafe] Activity endpoints unavailable (events/calendar); preserving previous valid SVG.'
+      );
+      setOutput('changed', 'false');
+      setOutput('output', path.relative(process.cwd(), outputPath));
+      if (previousState?.lastState) setOutput('state', previousState.lastState);
+      setOutput('size_bytes', String(Buffer.byteLength(existingSvg, 'utf8')));
+      return;
+    }
+    throw new Error(
+      'Unable to fetch GitHub activity data (events and contribution calendar both unavailable).'
     );
-    setOutput('changed', 'false');
-    setOutput('output', path.relative(process.cwd(), outputPath));
-    return;
   }
 
-  // Privacy: if visitors are disabled, do not persist collaborator handles in state.json
+  // Privacy (BUG 19): if visitors are disabled, do not render or persist collaborator handles
   const effectiveActivity = config.visitors ? activity : { ...activity, collaborators: [] };
-  const result = renderCafeSvg(effectiveActivity, config);
+  // BUG 14: Pass reference date so time_of_day: 'auto' uses actual local hour in config.timezone!
+  const result = renderCafeSvg(effectiveActivity, config, { now });
   const svgChanged = existingSvg !== result.svg;
 
   if (svgChanged) {
@@ -176,7 +218,9 @@ async function main(): Promise<void> {
 
   const nextState = mergePersistentState(previousState, effectiveActivity, undefined, {
     persistCollaborators: config.visitors,
+    excludedCollaborators: config.excludedCollaborators,
   });
+
   const prevAchKey = (previousState?.achievements ?? [])
     .map((a) => a.id)
     .sort()
@@ -198,21 +242,22 @@ async function main(): Promise<void> {
         peakStars: previousState.metrics.peakStars,
         totalMergedPrsSeen: previousState.metrics.totalMergedPrsSeen,
         totalReleasesSeen: previousState.metrics.totalReleasesSeen,
-        dailyBaselineHistory: previousState.metrics.dailyBaselineHistory,
+        dailyBaselineByDate: previousState.metrics.dailyBaselineByDate ?? {},
       })
     : '';
   const nextMetricsKey = JSON.stringify({
     peakStars: nextState.metrics.peakStars,
     totalMergedPrsSeen: nextState.metrics.totalMergedPrsSeen,
     totalReleasesSeen: nextState.metrics.totalReleasesSeen,
-    dailyBaselineHistory: nextState.metrics.dailyBaselineHistory,
+    dailyBaselineByDate: nextState.metrics.dailyBaselineByDate ?? {},
   });
   const stateChanged =
     !previousState ||
     prevAchKey !== nextAchKey ||
     prevFreqKey !== nextFreqKey ||
     prevMetricsKey !== nextMetricsKey ||
-    previousState.lastState !== nextState.lastState;
+    previousState.lastState !== nextState.lastState ||
+    previousState.lastActivityAt !== nextState.lastActivityAt;
 
   if (stateChanged || svgChanged) {
     await savePersistentState(statePath, nextState);

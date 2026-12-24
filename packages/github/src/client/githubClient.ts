@@ -11,10 +11,12 @@ import {
   classifyActivityState,
   evaluateAchievements,
 } from '../normalization/index.js';
+import { assertStateOwnership } from '../state/index.js';
 
 const GitHubUserSchema = z.object({
   login: z.string(),
   id: z.number().int().positive(),
+  type: z.string().optional(),
   created_at: z.string(),
   public_repos: z.number().int().nonnegative().default(0),
 });
@@ -25,15 +27,17 @@ const GitHubRepoSchema = z.object({
   fork: z.boolean().default(false),
   stargazers_count: z.number().int().nonnegative().default(0),
   language: z.string().nullable().optional(),
-  owner: z.object({ login: z.string() }),
+  owner: z.object({ login: z.string(), type: z.string().optional() }),
   pushed_at: z.string().nullable().optional(),
   private: z.boolean().optional(),
 });
 
 const GitHubEventSchema = z.object({
+  id: z.string().optional(),
   type: z.string(),
   created_at: z.string(),
   actor: z.object({ login: z.string(), id: z.number().optional() }).optional(),
+  org: z.object({ id: z.number().int().positive(), login: z.string() }).optional(),
   repo: z.object({ name: z.string() }).optional(),
   payload: z.record(z.string(), z.unknown()).optional(),
 });
@@ -90,6 +94,15 @@ function isSameMonthDay(isoDate: string, now: Date): boolean {
   return created.getUTCMonth() === now.getUTCMonth() && created.getUTCDate() === now.getUTCDate();
 }
 
+const WORK_EVENT_TYPES = new Set([
+  'PushEvent',
+  'PullRequestEvent',
+  'PullRequestReviewEvent',
+  'IssuesEvent',
+  'CreateEvent',
+  'ReleaseEvent',
+]);
+
 export async function fetchGitHubActivity(
   options: GitHubClientOptions
 ): Promise<NormalizedActivity> {
@@ -103,6 +116,7 @@ export async function fetchGitHubActivity(
   const timeoutMs = options.timeoutMs ?? 10_000;
   const maxRetries = options.maxRetries ?? 2;
   const now = options.now ?? new Date();
+  const nowMs = now.getTime();
   const log = options.logger ?? (() => {});
 
   const headers: Record<string, string> = {
@@ -164,11 +178,14 @@ export async function fetchGitHubActivity(
     releases: false,
   };
 
-  // 1. Profile (required baseline)
+  // 1. Profile (required baseline + stable ownership check)
   const userRaw = await requestJson(`${baseUrl}/users/${encodeURIComponent(username)}`);
   const user = GitHubUserSchema.parse(userRaw);
 
-  // 2. Public repos (capped pagination: up to 100 recently pushed non-private repos)
+  // Refuse to inherit another GitHub user's persistent state/achievements (BUG 08)
+  assertStateOwnership(options.previousState ?? null, user.login, user.id);
+
+  // 2. Public repos (capped to 100 recently pushed non-private repos)
   let repos: z.infer<typeof GitHubRepoSchema>[] = [];
   try {
     const reposRaw = await requestJson(
@@ -195,23 +212,29 @@ export async function fetchGitHubActivity(
     .slice(0, 6)
     .map(([lang]) => lang);
 
-  // 3. Public events with strict recency windows & real human collaborator extraction
+  // 3. Public events with strict recency windows, separate contribution metrics & verified org IDs
   let recentCommits = 0;
   let recentPullRequests = 0;
   let mergedPullRequests = 0;
+  let authoredMergedPullRequests = 0;
   let pullRequestReviews = 0;
   let issuesOpened = 0;
   let issuesClosed = 0;
-  let externalContributions = 0;
-  let mostRecentEventMs = 0;
-  const nowMs = now.getTime();
-  const orgSet = new Set<string>();
+  let externalPushes = 0;
+  let externalReviews = 0;
+  let authoredExternalPullRequests = 0;
+  let mostRecentWorkMs = 0;
+  let mostRecentWorkIso: string | undefined;
+
+  const verifiedOrgIds = new Set<number>();
   const rawInteractions: RawCollaboratorInteraction[] = [];
   const dailyBuckets = new Map<string, number>();
 
   const withinHours = (ts: number, hours: number) =>
     !Number.isNaN(ts) && ts <= nowMs + 60_000 && (nowMs - ts) / (1000 * 60 * 60) <= hours;
   const withinDays = (ts: number, days: number) => withinHours(ts, days * 24);
+
+  const lowerOwner = user.login.toLowerCase();
 
   try {
     const eventsRaw = await requestJson(
@@ -222,8 +245,14 @@ export async function fetchGitHubActivity(
       completeness.restEvents = true;
       for (const ev of parsedEvents.data) {
         const ts = Date.parse(ev.created_at);
-        if (!Number.isNaN(ts)) {
-          if (ts > mostRecentEventMs) mostRecentEventMs = ts;
+        const isWorkEvent = WORK_EVENT_TYPES.has(ev.type);
+
+        // BUG 10: Only work events update dailyBuckets & mostRecentWorkMs (never WatchEvent stars!)
+        if (isWorkEvent && !Number.isNaN(ts)) {
+          if (ts > mostRecentWorkMs) {
+            mostRecentWorkMs = ts;
+            mostRecentWorkIso = ev.created_at;
+          }
           if (withinDays(ts, ACTIVITY_WINDOWS.baselineDays)) {
             const dayKey = ev.created_at.slice(0, 10);
             dailyBuckets.set(dayKey, (dailyBuckets.get(dayKey) ?? 0) + 1);
@@ -232,8 +261,13 @@ export async function fetchGitHubActivity(
 
         const repoFullName = ev.repo?.name ?? '';
         const [repoOwner = ''] = repoFullName.split('/');
-        const isExternal = Boolean(repoOwner) && repoOwner.toLowerCase() !== username.toLowerCase();
+        const isExternal = Boolean(repoOwner) && repoOwner.toLowerCase() !== lowerOwner;
         const payload = ev.payload ?? {};
+
+        // BUG 03: Only count VERIFIED organizations (ev.org carries numeric id ONLY for real orgs!)
+        if (isWorkEvent && isExternal && ev.org?.id) {
+          verifiedOrgIds.add(ev.org.id);
+        }
 
         if (ev.type === 'PushEvent') {
           const commits = Array.isArray(payload.commits) ? payload.commits.length : 1;
@@ -241,18 +275,19 @@ export async function fetchGitHubActivity(
             recentCommits += commits;
           }
           if (isExternal) {
-            externalContributions += 1;
-            orgSet.add(repoOwner.toLowerCase());
+            externalPushes += 1;
           }
         } else if (ev.type === 'PullRequestEvent') {
           const action = String(payload.action ?? '');
           const pr = payload.pull_request as Record<string, unknown> | undefined;
           const merged = Boolean(pr?.merged);
           const prNum = typeof pr?.number === 'number' ? `PR #${pr.number}` : undefined;
+          const prAuthor = pr?.user as { login?: string; id?: number; type?: string } | undefined;
+          const isAuthoredByOwner = !prAuthor?.login || prAuthor.login.toLowerCase() === lowerOwner;
 
-          if (isExternal && (action === 'opened' || merged)) {
-            externalContributions += 1;
-            orgSet.add(repoOwner.toLowerCase());
+          // BUG 02: Only authored external PRs count toward first_external_pr!
+          if (isExternal && isAuthoredByOwner && (action === 'opened' || merged)) {
+            authoredExternalPullRequests += 1;
           }
           if (withinHours(ts, ACTIVITY_WINDOWS.commitsHours)) {
             recentPullRequests += 1;
@@ -260,12 +295,24 @@ export async function fetchGitHubActivity(
           if (merged && withinHours(ts, ACTIVITY_WINDOWS.mergesHours)) {
             mergedPullRequests += 1;
           }
+          // BUG 04: Only count authoredMergedPullRequests when owner authored the merged PR!
+          if (merged && isAuthoredByOwner) {
+            authoredMergedPullRequests += 1;
+          }
 
-          // Derive visitors ONLY from actual human users (never repo owners / orgs like kubernetes!)
+          // Derive visitors strictly from verified human accounts & event IDs (BUG 01 & BUG 05)
           if (withinDays(ts, ACTIVITY_WINDOWS.collaboratorsDays)) {
             const mergedBy = pr?.merged_by as
               { login?: string; id?: number; type?: string } | undefined;
-            if (merged && mergedBy?.login && !isBotAccount(mergedBy.login, mergedBy.type)) {
+            if (
+              merged &&
+              mergedBy?.login &&
+              mergedBy.login.toLowerCase() !== lowerOwner &&
+              !isBotAccount(mergedBy.login, mergedBy.type)
+            ) {
+              const idKey = ev.id
+                ? `ev:${ev.id}:merge:${mergedBy.login.toLowerCase()}`
+                : `pr:${repoFullName}#${pr?.number ?? 0}:merge:${mergedBy.login.toLowerCase()}`;
               rawInteractions.push({
                 username: mergedBy.login,
                 id: mergedBy.id,
@@ -273,15 +320,18 @@ export async function fetchGitHubActivity(
                 interactionType: 'merge',
                 occurredAt: ev.created_at,
                 referenceLabel: prNum,
+                interactionId: idKey,
               });
             }
-            const prAuthor = pr?.user as { login?: string; id?: number; type?: string } | undefined;
             if (
               !isExternal &&
               prAuthor?.login &&
-              prAuthor.login.toLowerCase() !== username.toLowerCase() &&
+              prAuthor.login.toLowerCase() !== lowerOwner &&
               !isBotAccount(prAuthor.login, prAuthor.type)
             ) {
+              const idKey = ev.id
+                ? `ev:${ev.id}:pr:${prAuthor.login.toLowerCase()}`
+                : `pr:${repoFullName}#${pr?.number ?? 0}:pr:${prAuthor.login.toLowerCase()}`;
               rawInteractions.push({
                 username: prAuthor.login,
                 id: prAuthor.id,
@@ -289,13 +339,13 @@ export async function fetchGitHubActivity(
                 interactionType: merged ? 'merge' : 'collab',
                 occurredAt: ev.created_at,
                 referenceLabel: prNum,
+                interactionId: idKey,
               });
             }
           }
         } else if (ev.type === 'PullRequestReviewEvent') {
           if (isExternal) {
-            externalContributions += 1;
-            orgSet.add(repoOwner.toLowerCase());
+            externalReviews += 1;
           }
           if (withinDays(ts, ACTIVITY_WINDOWS.collaboratorsDays)) {
             pullRequestReviews += 1;
@@ -307,9 +357,12 @@ export async function fetchGitHubActivity(
             const prNum = typeof pr?.number === 'number' ? `PR #${pr.number}` : undefined;
             if (
               prAuthor?.login &&
-              prAuthor.login.toLowerCase() !== username.toLowerCase() &&
+              prAuthor.login.toLowerCase() !== lowerOwner &&
               !isBotAccount(prAuthor.login, prAuthor.type)
             ) {
+              const idKey = ev.id
+                ? `ev:${ev.id}:prauthor:${prAuthor.login.toLowerCase()}`
+                : `rev:${repoFullName}#${pr?.number ?? 0}:${prAuthor.login.toLowerCase()}:${ev.created_at.slice(0, 10)}`;
               rawInteractions.push({
                 username: prAuthor.login,
                 id: prAuthor.id,
@@ -317,13 +370,17 @@ export async function fetchGitHubActivity(
                 interactionType: 'review',
                 occurredAt: ev.created_at,
                 referenceLabel: prNum,
+                interactionId: idKey,
               });
             }
             if (
               reviewer?.login &&
-              reviewer.login.toLowerCase() !== username.toLowerCase() &&
+              reviewer.login.toLowerCase() !== lowerOwner &&
               !isBotAccount(reviewer.login, reviewer.type)
             ) {
+              const idKey = ev.id
+                ? `ev:${ev.id}:reviewer:${reviewer.login.toLowerCase()}`
+                : `rev:${repoFullName}#${pr?.number ?? 0}:${reviewer.login.toLowerCase()}:${ev.created_at.slice(0, 10)}`;
               rawInteractions.push({
                 username: reviewer.login,
                 id: reviewer.id,
@@ -331,6 +388,7 @@ export async function fetchGitHubActivity(
                 interactionType: 'review',
                 occurredAt: ev.created_at,
                 referenceLabel: prNum,
+                interactionId: idKey,
               });
             }
           }
@@ -341,14 +399,14 @@ export async function fetchGitHubActivity(
             if (action === 'closed') issuesClosed += 1;
           }
         }
-        // Intentionally ignore WatchEvent (stars), ForkEvent, etc. for achievements and collaborators
+        // WatchEvent (stars), ForkEvent, etc. are intentionally ignored.
       }
     }
   } catch (err) {
     log(`Events fetch degraded: ${redactToken(String(err), options.token)}`);
   }
 
-  // 4. Optional GraphQL contributionsCollection (enhances calendar precision when token allows)
+  // 4. Optional GraphQL contributionsCollection (sliced strictly to last 90 days — BUG 13)
   let graphqlDailyCounts: number[] = [];
   if (options.token) {
     try {
@@ -372,9 +430,9 @@ export async function fetchGitHubActivity(
         };
       };
       const weeks = gqlRaw.data?.user?.contributionsCollection?.contributionCalendar?.weeks ?? [];
-      graphqlDailyCounts = weeks.flatMap((w) =>
-        (w.contributionDays ?? []).map((d) => d.contributionCount ?? 0)
-      );
+      graphqlDailyCounts = weeks
+        .flatMap((w) => (w.contributionDays ?? []).map((d) => d.contributionCount ?? 0))
+        .slice(-ACTIVITY_WINDOWS.baselineDays);
       if (graphqlDailyCounts.length > 0) {
         completeness.graphqlCalendar = true;
       }
@@ -385,7 +443,8 @@ export async function fetchGitHubActivity(
     }
   }
 
-  // 5. Inspect top 3 owned non-fork repos for real contributors & releases (capped for rate limits)
+  // 5. Inspect top 3 owned non-fork repos for historical contributor count & releases
+  // BUG 01: NEVER turn repo contributors into live visitors using repo.pushed_at!
   const inspectRepos = repos.filter((r) => !r.fork).slice(0, 3);
   let contributorCount = 0;
   let totalReleases = 0;
@@ -400,20 +459,9 @@ export async function fetchGitHubActivity(
       if (parsedContrib.success) {
         completeness.collaborators = true;
         for (const c of parsedContrib.data) {
-          if (c.login.toLowerCase() === username.toLowerCase()) continue;
+          if (c.login.toLowerCase() === lowerOwner) continue;
           if (isBotAccount(c.login, c.type)) continue;
           contributorCount += 1;
-          // Only invite repo contributors as active visitors if repo had activity within 7 days!
-          const pushedMs = repo.pushed_at ? Date.parse(repo.pushed_at) : NaN;
-          if (withinDays(pushedMs, ACTIVITY_WINDOWS.collaboratorsDays)) {
-            rawInteractions.push({
-              username: c.login,
-              id: c.id,
-              accountType: c.type,
-              interactionType: 'commit',
-              occurredAt: repo.pushed_at ?? undefined,
-            });
-          }
         }
       }
     } catch {
@@ -441,24 +489,24 @@ export async function fetchGitHubActivity(
     }
   }
 
-  // 6. Select top deterministic visitors
-  const collaborators = selectCollaborators(rawInteractions, {
-    ownerUsername: username,
+  // 6. Select collaborators for classification BEFORE applying visual display limits (BUG 12)
+  const allEligibleCollaborators = selectCollaborators(rawInteractions, {
+    ownerUsername: user.login,
     excluded: options.excludedCollaborators,
-    maxCount: options.maxVisitors ?? 3,
+    maxCount: 12,
     now,
   });
 
-  // 7. Compute personal baseline & compassionate relative activity state
+  // 7. Compute 90-day personal baseline (merged with persisted date-keyed history)
   const todayKey = now.toISOString().slice(0, 10);
-  const dailyCounts =
-    graphqlDailyCounts.length > 0 ? graphqlDailyCounts : [...dailyBuckets.values()];
-  const dailyAverageBaseline = calculatePersonalBaseline(
-    dailyCounts,
-    options.previousState?.metrics.dailyBaselineHistory.length
-      ? calculatePersonalBaseline(options.previousState.metrics.dailyBaselineHistory)
-      : 2
-  );
+  const persistedByDate = options.previousState?.metrics.dailyBaselineByDate ?? {};
+  const mergedBaselineValues =
+    graphqlDailyCounts.length > 0
+      ? graphqlDailyCounts
+      : [...Object.values(persistedByDate), ...dailyBuckets.values()].slice(
+          -ACTIVITY_WINDOWS.baselineDays
+        );
+  const dailyAverageBaseline = calculatePersonalBaseline(mergedBaselineValues, 2);
 
   const todayActivityScore =
     graphqlDailyCounts.length > 0
@@ -466,19 +514,20 @@ export async function fetchGitHubActivity(
       : (dailyBuckets.get(todayKey) ?? 0);
 
   const daysSinceLastActivity =
-    mostRecentEventMs > 0
-      ? Math.max(0, (now.getTime() - mostRecentEventMs) / (1000 * 60 * 60 * 24))
-      : 14;
+    mostRecentWorkMs > 0 ? Math.max(0, (nowMs - mostRecentWorkMs) / (1000 * 60 * 60 * 24)) : 14;
 
+  // BUG 11: Compute RETURNING from the gap between previous work event & current work event!
   const previousLastMs = options.previousState?.lastActivityAt
     ? Date.parse(options.previousState.lastActivityAt)
-    : undefined;
-  const previousDaysSinceActivity =
-    previousLastMs && !Number.isNaN(previousLastMs)
-      ? Math.max(0, (now.getTime() - previousLastMs) / (1000 * 60 * 60 * 24))
-      : undefined;
+    : NaN;
+  const isReturning =
+    mostRecentWorkMs > 0 &&
+    !Number.isNaN(previousLastMs) &&
+    mostRecentWorkMs > previousLastMs &&
+    withinHours(mostRecentWorkMs, ACTIVITY_WINDOWS.commitsHours) &&
+    (mostRecentWorkMs - previousLastMs) / (1000 * 60 * 60 * 24) >= 7;
 
-  const hasRecentCollaboration = collaborators.some((c) => {
+  const hasRecentCollaboration = allEligibleCollaborators.some((c) => {
     const ms = c.lastInteractionAt ? Date.parse(c.lastInteractionAt) : NaN;
     return withinDays(ms, ACTIVITY_WINDOWS.collaboratorsDays);
   });
@@ -492,38 +541,52 @@ export async function fetchGitHubActivity(
     daysSinceLastActivity,
     dailyAverageBaseline,
     todayActivityScore,
-    previousDaysSinceActivity,
-    collaborators,
+    isReturning,
+    collaborators: allEligibleCollaborators,
     hasRecentCollaboration,
   });
 
-  const isAnniversary = isSameMonthDay(user.created_at, now);
-  const currentDay = now.toISOString().slice(0, 10);
-  const prevDay = options.previousState?.lastUpdated?.slice(0, 10);
-  const freqCounts: Record<string, number> = {
-    ...(options.previousState?.frequentCollaborators ?? {}),
-  };
-  if (!prevDay || prevDay !== currentDay) {
-    for (const c of collaborators) {
-      const k = c.username.toLowerCase();
-      freqCounts[k] = (freqCounts[k] ?? 0) + 1;
+  // Compute deduplicated collaborator counts for achievement evaluation using event IDs (BUG 05)
+  const seenIds = new Set<string>(options.previousState?.seenInteractionIds ?? []);
+  const excludedSet = new Set(
+    (options.excludedCollaborators ?? []).map((u) => u.toLowerCase().trim()).filter(Boolean)
+  );
+  const freqCounts: Record<string, number> = {};
+  for (const [k, v] of Object.entries(options.previousState?.frequentCollaborators ?? {})) {
+    if (!excludedSet.has(k.toLowerCase())) freqCounts[k] = v;
+  }
+  for (const c of allEligibleCollaborators) {
+    const k = c.username.toLowerCase();
+    for (const id of c.interactionIds ?? []) {
+      if (!seenIds.has(id)) {
+        seenIds.add(id);
+        freqCounts[k] = (freqCounts[k] ?? 0) + 1;
+      }
     }
   }
+
+  const isAnniversary = isSameMonthDay(user.created_at, now);
+  const externalContributions = authoredExternalPullRequests + externalPushes + externalReviews;
 
   const achievements = evaluateAchievements(
     {
       totalStars,
       mergedPullRequests,
+      authoredMergedPullRequests,
       externalContributions,
+      authoredExternalPullRequests,
       totalReleases,
       contributorCount,
-      organizationsContributed: orgSet.size,
+      organizationsContributed: verifiedOrgIds.size,
       isAnniversary,
       frequentCollaboratorCounts: freqCounts,
     },
     options.previousState,
     now.toISOString()
   );
+
+  // Apply display limit strictly to the returned visitors list (BUG 12)
+  const visibleLimit = Math.max(0, Math.min(12, options.maxVisitors ?? 3));
 
   return {
     username: user.login,
@@ -536,21 +599,26 @@ export async function fetchGitHubActivity(
     recentCommits,
     recentPullRequests,
     mergedPullRequests,
+    authoredMergedPullRequests,
     pullRequestReviews,
     issuesOpened,
     issuesClosed,
     recentReleases,
     totalReleases,
     externalContributions,
+    authoredExternalPullRequests,
+    externalPushes,
+    externalReviews,
     contributorCount,
-    organizationsContributed: orgSet.size,
+    organizationsContributed: verifiedOrgIds.size,
     daysSinceLastActivity: Number(daysSinceLastActivity.toFixed(1)),
+    lastWorkEventAt: mostRecentWorkIso,
     dailyAverageBaseline,
     todayActivityScore,
     topLanguages,
     activityState,
     isAnniversary,
-    collaborators,
+    collaborators: allEligibleCollaborators.slice(0, visibleLimit),
     achievements,
     dataCompleteness: completeness,
   };
